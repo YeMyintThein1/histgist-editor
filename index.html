@@ -149,8 +149,8 @@ video.result { width:100%; max-height:40vh; background:#000; border-radius:8px; 
     <div class="row"><label>Move X</label><input type="range" id="cPanX" min="-1" max="1" step="0.005" style="flex:1"></div>
     <div class="row"><label>Move Y</label><input type="range" id="cPanY" min="-1" max="1" step="0.005" style="flex:1"></div>
     <div class="row" id="cSrcRow"><label>Clip from</label><input type="number" id="cSrc" step="0.1" inputmode="decimal"><span class="small">sec into the video</span></div>
-    <div class="row" id="cSpdRow"><label>Speed</label><button data-sp="0.5">0.5×</button><button data-sp="1">1×</button><button data-sp="1.5">1.5×</button><button data-sp="2">2×</button>
-      <input type="number" id="cSpd" step="0.05" min="0.25" max="4" style="width:62px" inputmode="decimal"><span class="small">×</span></div>
+    <div class="row" id="cSpdRow"><label>Speed</label><button data-sp="0.5">0.5×</button><button data-sp="1">1×</button><button data-sp="1.5">1.5×</button><button data-sp="2">2×</button><button data-sp="4">4×</button><button data-sp="8">8×</button>
+      <input type="number" id="cSpd" step="0.05" min="0.25" max="15" style="width:62px" inputmode="decimal"><span class="small">×</span></div>
     <div class="row" id="cPartRow"><button id="cPart" class="primary">✂ Choose part of the video</button></div>
     <div id="cKeys">
       <div class="row"><label>Key points</label><button id="kAdd">◆ Add here</button><button id="kDel">Remove</button><button id="kPrev">◀</button><button id="kNext">▶</button></div>
@@ -214,7 +214,7 @@ video.result { width:100%; max-height:40vh; background:#000; border-radius:8px; 
   <div class="small" style="margin:0 10px">Drag the yellow handles to change start/end · drag inside the box to slide the whole part · tap to look around</div>
   <div class="row"><button id="trPlay">▶ Play part</button><button id="trIn">⇤ Start here</button><button id="trOut">End here ⇥</button></div>
   <div class="row"><button id="trBack">◀ 1 frame</button><button id="trFwd">1 frame ▶</button><span class="small" id="trWhich">moves the start</span></div>
-  <div class="row" id="trSpdRow"><label>Speed</label><button data-tsp="0.5">0.5×</button><button data-tsp="1">1×</button><button data-tsp="1.5">1.5×</button><button data-tsp="2">2×</button></div>
+  <div class="row" id="trSpdRow"><label>Speed</label><button data-tsp="0.5">0.5×</button><button data-tsp="1">1×</button><button data-tsp="1.5">1.5×</button><button data-tsp="2">2×</button><button data-tsp="4">4×</button><button data-tsp="8">8×</button><button data-tsp="15">15×</button></div>
   <div class="row"><button id="trOk" class="primary" style="flex:1;padding:11px">Add this part</button></div>
 </div>
 <!-- saved library -->
@@ -2428,7 +2428,7 @@ function render(ctx, W, H, time, preview) {
   if (br && (bsrc || (bgEl.readyState >= 2 && bgEl.getAttribute("src")))) ctx.drawImage(bsrc || bgEl, br[0], br[1], br[2], br[3]);
   const [rx, ry, rw, rh] = region(W, H);
   for (const c of P.clips) { if (preview && !OV && time < c.start && time > c.start - 1.2) prevWarm(c); if (time < c.start || time >= c.end) continue; const ov = OV && OV.clips[c.id];
-    const pr = !ov && preview && c.kind === "video" ? prevFrame(c, time) : null;
+    const pc = !ov && preview && c.kind === "video" && prevCached(c), pr = pc ? prevFrame(c, time) : null; if (pc && !pr) continue;
     const gif = !ov && !pr && c.kind === "image" && GIFS[c.media], e = ov || pr || (gif ? gifFrame(gif, srcT(c, time)) : el(c)); if (!ov && !pr && !gif && !ready(e)) continue;
     const [x, y, w, h] = clipRect(c, W, H, time); ctx.save(); ctx.beginPath(); ctx.rect(rx, ry, rw, rh); ctx.clip(); ctx.drawImage(e, x, y, w, h); ctx.restore();
     if (preview && c.id === sel) { ctx.save(); ctx.setLineDash([6, 4]); ctx.strokeStyle = "#8b6cff"; ctx.lineWidth = 2; ctx.strokeRect(x, y, w, h); ctx.restore(); } }
@@ -2463,6 +2463,7 @@ function prevFrame(c, time) {
   for (let k = j; bi < 0 && k >= 0; k--) bi = r.idx[k]; if (bi < 0) return null;
   for (let a = 0; a < 12; a++) { const q = r.idx[Math.min(r.idx.length - 1, j + a * 2)]; if (q >= 0) wantPic(c.id, r, q); }   // decode what's coming next
   for (let q = bi; q >= Math.max(0, bi - 30); q--) { const b = PBMP.get(c.id + ":" + q); if (b) return b; }   // newest picture that's ready
+  for (let q = bi + 1; q <= bi + 30; q++) { const b = PBMP.get(c.id + ":" + q); if (b) return b; }          // just jumped here: the nearest one
   return null;
 }
 function prevWarm(c) { const r = c.kind === "video" && prevCached(c); if (r) for (let j = 0; j < Math.min(r.idx.length, 8); j++) if (r.idx[j] >= 0) wantPic(c.id, r, r.idx[j]); }
@@ -2483,20 +2484,31 @@ async function renderAllClips() {
   if (!todo.length) { toast(P.clips.some(c => c.kind === "video") ? "All video clips are already rendered ✓" : "No video clips to render"); return; }
   const job = renderJob = { stop: false, i: 0, n: todo.length, done: null }; renderState();
   toast(`Rendering ${todo.length} clip${todo.length === 1 ? "" : "s"} in the background — keep editing`, 3500);
-  let ok = 0;
+  let ok = 0, bad = 0;
   job.done = (async () => {
     for (const c of todo) {
       if (job.stop || exporting) break; job.i++; renderState();
       if (!P.clips.includes(c) || prevCached(c)) continue;
-      const sig = prevSig(c), snapC = { ...c };
-      try { const r = await precacheClip(snapC, view.width, view.height, PREV_FPS, snapC.end);
-        if (r) { dropPics(c.id); PREVC[c.id] = { sig, fps: PREV_FPS, idx: r.idx, blobs: r.blobs }; ok++; } } catch (e) { console.warn("render clip", e); }
-      await sleep(30);
+      const sig = prevSig(c), snapC = { ...c }; let r = null;
+      for (let attempt = 0; attempt < 3 && !r && !job.stop && !exporting; attempt++) {
+        freeVideoPlayers(attempt > 0); if (attempt) await sleep(700 * attempt);   // free decoders, then try again
+        try { r = await precacheClip(snapC, view.width, view.height, PREV_FPS, snapC.end); } catch (e) { console.warn("render clip", e); r = null; }
+      }
+      if (r) { dropPics(c.id); PREVC[c.id] = { sig, fps: PREV_FPS, idx: r.idx, blobs: r.blobs }; ok++; } else bad++;
+      freeVideoPlayers(false); await sleep(30);
     }
   })();
   await job.done; renderJob = null; renderState();
   for (const id in PREVC) if (!P.clips.find(c => c.id === id)) { dropPics(id); delete PREVC[id]; }   // forget deleted clips
-  if (!job.stop && !exporting) toast(ok ? "⚡ Clips rendered — the preview won't flash now" : "Couldn't render these clips on this phone — the preview works as before", 4000);
+  if (!job.stop && !exporting) toast(!bad ? "⚡ Clips rendered — the preview won't flash now"
+    : ok ? `⚡ Rendered ${ok} of ${ok + bad} clips — ${bad} didn't work this time (they play the normal way). Tap ⚡ to try those again.`
+    : "Couldn't render right now — close other apps that play video and tap ⚡ again", 5000);
+}
+// each loaded <video> player holds one of the phone's few hardware decoders: let go of the ones not needed
+function freeVideoPlayers(all) {
+  const need = new Set(all ? [] : P.clips.filter(c => c.kind === "video" && !prevCached(c)).map(c => c.media));
+  for (const id of Object.keys(els)) { const e = els[id]; if (!(e instanceof HTMLVideoElement) || need.has(id)) continue;
+    try { e.pause(); e.removeAttribute("src"); e.load(); } catch (er) {} delete els[id]; }
 }
 async function stopPreviewRender() { if (renderJob) { renderJob.stop = true; await renderJob.done; } dropPics(); }
 $("bRender").onclick = renderAllClips;
@@ -2520,7 +2532,7 @@ function syncV(v, target, active) {
 function sync() {
   if (exporting) return;
   if (P.bg.media && showBg) syncV(bgEl, P.bg.start + t, true);
-  for (const c of P.clips) if (c.kind === "video") { const v = el(c); if (v && v.playbackRate !== spd(c)) { try { v.playbackRate = spd(c); } catch (e) {} } syncV(v, srcT(c, t), t >= c.start && t < c.end); }
+  for (const c of P.clips) if (c.kind === "video" && !prevCached(c) && (!renderJob || (t >= c.start && t < c.end))) { const v = el(c); if (v && v.playbackRate !== spd(c)) { try { v.playbackRate = spd(c); } catch (e) {} } syncV(v, srcT(c, t), t >= c.start && t < c.end); }
   for (const a of P.audio) { const e = auEl(a), on = t >= a.start && t < aEnd(a), g = gainAt(a, t), tg = a.srcIn + t - a.start;
     if (e._g) { e._g.gain.value = g; e.volume = 1; } else e.volume = clamp(g, 0, 1);
     if (on && playing) { if (e.paused) { e.currentTime = tg; e.play().catch(() => {}); } else if (Math.abs(e.currentTime - tg) > 0.15) e.currentTime = tg; }
@@ -2671,7 +2683,7 @@ document.querySelectorAll("#edSound [data-v]").forEach(b => b.onclick = () => { 
 $("aTrack").onchange = e => { const a = selSound(); if (!a) return; snap(); a.track = e.target.value === "__new" ? addTrack().id : e.target.value; renderTL(); fillEdit(); };
 $("aJoin").onclick = () => { const a = selSound(); if (!a) return; snap(); const prev = P.audio.filter(o => o !== a && o.start < a.start).map(aEnd); a.start = prev.length ? Math.max(...prev) : 0; renderTL(); fillEdit(); };
 function setSpeed(c, v) {   // keep the same part of the video, the clip just gets shorter/longer on the timeline
-  v = clamp(Math.round(v * 100) / 100, 0.25, 4); const src = (c.end - c.start) * spd(c), k = spd(c) / v; c.speed = v; c.end = c.start + src / v;
+  v = clamp(Math.round(v * 100) / 100, 0.25, 15); const src = (c.end - c.start) * spd(c), k = spd(c) / v; c.speed = v; c.end = c.start + src / v;
   if (c.keys) c.keys.forEach(q => q.t *= k);
 }
 document.querySelectorAll("#cSpdRow [data-sp]").forEach(b => b.onclick = () => { const c = selClip(); if (!c) return; snap(); setSpeed(c, +b.dataset.sp); renderTL(); fillEdit(); });
