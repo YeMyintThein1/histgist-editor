@@ -2496,7 +2496,9 @@ async function renderAllClips() {
         renderHold = attempt; freeVideoPlayers(attempt > 0);
         if (attempt === 2 && bgEl.getAttribute("src")) { bgEl.pause(); bgEl.removeAttribute("src"); bgEl.load(); }
         if (attempt) await sleep(800 * attempt);
-        try { r = await precacheClip(snapC, view.width, view.height, PREV_FPS, snapC.end); if (!r) err = "no-open"; } catch (e) { console.warn("render clip", e); err = (e && (e.message || e.name)) || String(e); r = null; }
+        try { r = isMp4(MEDIA[c.media]) ? await precacheClip(snapC, view.width, view.height, PREV_FPS, snapC.end) : await renderViaPlayer(snapC, view.width, view.height, PREV_FPS, job);
+          if (!r && isMp4(MEDIA[c.media]) && attempt === 2) r = await renderViaPlayer(snapC, view.width, view.height, PREV_FPS, job);   // last resort for MP4s too
+          if (!r) err = isMp4(MEDIA[c.media]) ? "no-open" : "the video player couldn't play it"; } catch (e) { console.warn("render clip", e); err = (e && (e.message || e.name)) || String(e); r = null; }
       }
       if (renderHold === 2) loadBgEl(); renderHold = 0;
       if (r) { dropPics(c.id); PREVC[c.id] = { sig, fps: PREV_FPS, idx: r.idx, blobs: r.blobs }; ok++; }
@@ -2510,6 +2512,43 @@ async function renderAllClips() {
   if (!bad) { toast("⚡ Clips rendered — the preview won't flash now", 4000); return; }
   const list = fails.slice(0, 6).map(f => `• ${f.name}: ${f.why}`).join("\n");
   if (await ask(`⚡ Rendered ${ok} of ${ok + bad} clips. ${bad === 1 ? "This one" : "These"} didn't work (${bad === 1 ? "it plays" : "they play"} the normal way):\n\n${list}\n\nSend me a screenshot of this if it keeps happening.`, "Try again")) renderAllClips();
+}
+// WebM and other non-MP4 clips: let a hidden video player play the part once and keep each frame it shows
+const isMp4 = m => !!m && /mp4|quicktime|m4v/i.test((m.blob && m.blob.type) || "") || (!!m && /\.(mp4|m4v|mov)$/i.test(m.name || "") && !/webm/i.test((m.blob && m.blob.type) || ""));
+async function renderViaPlayer(c, W, H, fps, job) {
+  const m = MEDIA[c.media]; if (!m || !m.url) return null;
+  const v = document.createElement("video"); v.muted = true; v.playsInline = true; v.setAttribute("playsinline", ""); v.preload = "auto";
+  v.style.cssText = "position:fixed;left:0;top:0;width:4px;height:4px;opacity:0.01;pointer-events:none;z-index:-1";
+  document.body.appendChild(v); v.src = m.url;
+  try {
+    await ensureLoaded(v); if (v.readyState < 2 || !v.videoWidth) return null;
+    const k = spd(c), len = c.end - c.start, n = Math.max(1, Math.ceil(len * fps)), from = c.srcOffset || 0, to = from + len * k;
+    const [, , dw, dh] = clipRect({ ...c, w: v.videoWidth, h: v.videoHeight, zoom: Math.max(c.zoom, ...(c.keys || []).map(q => q.zoom)) }, W, H);
+    const sc = Math.min(1, Math.max(dw / v.videoWidth, dh / v.videoHeight, 0.25));
+    const cv = document.createElement("canvas"); cv.width = Math.max(2, Math.round(v.videoWidth * sc)); cv.height = Math.max(2, Math.round(v.videoHeight * sc));
+    const cx = cv.getContext("2d", { alpha: false }), idx = new Array(n).fill(-1), blobs = [], waits = [];
+    const grab = j => { cx.drawImage(v, 0, 0, cv.width, cv.height); const b = blobs.length; blobs.push(null); idx[j] = b;
+      waits.push(new Promise(r => cv.toBlob(x => { blobs[b] = x; r(); }, "image/jpeg", 0.9))); };
+    v.currentTime = from; await Promise.race([new Promise(r => v.addEventListener("seeked", r, { once: true })), sleep(4000)]);
+    grab(0);
+    await new Promise(resolve => {
+      let done = false; const finish = () => { if (done) return; done = true; v.pause(); resolve(); };
+      const limit = setTimeout(finish, (len * 1000) / Math.min(16, k) * 1.5 + 6000);
+      const onFrame = (now, meta) => { if (done) return; if (job.stop || exporting) { clearTimeout(limit); return finish(); }
+        const mt = meta && meta.mediaTime !== undefined ? meta.mediaTime : v.currentTime, j = Math.floor((mt - from) / k * fps + 1e-6);
+        if (j >= n || mt >= to - 1e-3) { clearTimeout(limit); return finish(); }
+        if (j >= 0 && idx[j] < 0) grab(j); v.requestVideoFrameCallback(onFrame); };
+      v.addEventListener("ended", () => { clearTimeout(limit); finish(); }, { once: true });
+      try { v.playbackRate = Math.min(16, k); } catch (e) {}
+      if (v.requestVideoFrameCallback) v.requestVideoFrameCallback(onFrame);
+      else { const poll = () => { if (done) return; onFrame(0, null); }; v.requestVideoFrameCallback = () => setTimeout(poll, 1000 / fps / 2); poll(); }
+      v.play().catch(() => { clearTimeout(limit); finish(); });
+    });
+    await Promise.all(waits);
+    let last = -1; for (let j = 0; j < n; j++) { if (idx[j] >= 0 && blobs[idx[j]]) last = idx[j]; else idx[j] = last; }   // fill gaps with the frame before
+    for (let j = n - 1, nxt = -1; j >= 0; j--) { if (idx[j] >= 0) nxt = idx[j]; else idx[j] = nxt; }
+    return blobs.some(Boolean) && idx[0] >= 0 ? { idx, blobs } : null;
+  } finally { try { v.pause(); v.removeAttribute("src"); v.load(); } catch (e) {} v.remove(); }
 }
 var renderHold = 0;   // while a render retries: 1 = don't load any clip players, 2 = background paused too
 async function whyNoOpen(m) {   // find out why the video's decoder couldn't start, to show the reason

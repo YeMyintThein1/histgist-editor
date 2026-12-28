@@ -1,5 +1,5 @@
-// HistGist Editor — offline support. Version 5c4b249451 (changes on every update, so phones pick up new versions).
-const CACHE = "histgist-5c4b249451";
+// HistGist Editor — offline support. Version 5a3a5df81f (changes on every update, so phones pick up new versions).
+const CACHE = "histgist-5a3a5df81f";
 const SHELL = ["./", "index.html", "manifest.webmanifest", "icon-192.png", "icon-512.png", "icon-maskable-512.png", "apple-touch-icon.png"];
 self.addEventListener("install", e => { e.waitUntil(caches.open(CACHE).then(c => c.addAll(SHELL)).then(() => self.skipWaiting())); });
 self.addEventListener("activate", e => { e.waitUntil(caches.keys().then(ks => Promise.all(ks.filter(k => k.startsWith("histgist-") && k !== CACHE && k !== "histgist-fonts").map(k => caches.delete(k)))).then(() => self.clients.claim())); });
