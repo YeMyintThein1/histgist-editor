@@ -90,7 +90,7 @@ textarea { width:100%; height:110px; user-select:text; -webkit-user-select:text;
 .proj.cur b { color:var(--acc); }
 #ask { position:fixed; inset:0; background:#000a; display:none; align-items:center; justify-content:center; z-index:80; padding:20px; }
 #ask.on { display:flex; } #ask > div { background:var(--panel); border:1px solid var(--line); border-radius:12px; padding:16px; max-width:360px; width:100%; }
-#ask p { margin:0 0 14px; line-height:1.45; } #ask .r { display:flex; gap:8px; justify-content:flex-end; }
+#ask p { margin:0 0 14px; line-height:1.45; white-space:pre-line; max-height:55vh; overflow:auto; } #ask .r { display:flex; gap:8px; justify-content:flex-end; }
 #askIn { width:100%; box-sizing:border-box; margin:0 0 14px; display:none; }
 .kd { position:absolute; bottom:4px; width:8px; height:8px; margin-left:-4px; background:#ffd84a; transform:rotate(45deg); z-index:3; pointer-events:none; box-shadow:0 0 0 1px #0008; }
 #kStrip { position:relative; height:30px; background:var(--panel2); border:1px solid var(--line); border-radius:8px; margin:4px 0 6px; touch-action:none; }
@@ -2429,6 +2429,7 @@ function render(ctx, W, H, time, preview) {
   const [rx, ry, rw, rh] = region(W, H);
   for (const c of P.clips) { if (preview && !OV && time < c.start && time > c.start - 1.2) prevWarm(c); if (time < c.start || time >= c.end) continue; const ov = OV && OV.clips[c.id];
     const pc = !ov && preview && c.kind === "video" && prevCached(c), pr = pc ? prevFrame(c, time) : null; if (pc && !pr) continue;
+    if (!ov && !pr && preview && renderHold && c.kind === "video") continue;
     const gif = !ov && !pr && c.kind === "image" && GIFS[c.media], e = ov || pr || (gif ? gifFrame(gif, srcT(c, time)) : el(c)); if (!ov && !pr && !gif && !ready(e)) continue;
     const [x, y, w, h] = clipRect(c, W, H, time); ctx.save(); ctx.beginPath(); ctx.rect(rx, ry, rw, rh); ctx.clip(); ctx.drawImage(e, x, y, w, h); ctx.restore();
     if (preview && c.id === sel) { ctx.save(); ctx.setLineDash([6, 4]); ctx.strokeStyle = "#8b6cff"; ctx.lineWidth = 2; ctx.strokeRect(x, y, w, h); ctx.restore(); } }
@@ -2484,25 +2485,38 @@ async function renderAllClips() {
   if (!todo.length) { toast(P.clips.some(c => c.kind === "video") ? "All video clips are already rendered ✓" : "No video clips to render"); return; }
   const job = renderJob = { stop: false, i: 0, n: todo.length, done: null }; renderState();
   toast(`Rendering ${todo.length} clip${todo.length === 1 ? "" : "s"} in the background — keep editing`, 3500);
-  let ok = 0, bad = 0;
+  let ok = 0, bad = 0; const fails = [];
   job.done = (async () => {
     for (const c of todo) {
       if (job.stop || exporting) break; job.i++; renderState();
       if (!P.clips.includes(c) || prevCached(c)) continue;
-      const sig = prevSig(c), snapC = { ...c }; let r = null;
+      const sig = prevSig(c), snapC = { ...c }; let r = null, err = "";
+      // try 1: free players we don't need · try 2: no clip players at all · try 3: also pause the background video
       for (let attempt = 0; attempt < 3 && !r && !job.stop && !exporting; attempt++) {
-        freeVideoPlayers(attempt > 0); if (attempt) await sleep(700 * attempt);   // free decoders, then try again
-        try { r = await precacheClip(snapC, view.width, view.height, PREV_FPS, snapC.end); } catch (e) { console.warn("render clip", e); r = null; }
+        renderHold = attempt; freeVideoPlayers(attempt > 0);
+        if (attempt === 2 && bgEl.getAttribute("src")) { bgEl.pause(); bgEl.removeAttribute("src"); bgEl.load(); }
+        if (attempt) await sleep(800 * attempt);
+        try { r = await precacheClip(snapC, view.width, view.height, PREV_FPS, snapC.end); if (!r) err = "no-open"; } catch (e) { console.warn("render clip", e); err = (e && (e.message || e.name)) || String(e); r = null; }
       }
-      if (r) { dropPics(c.id); PREVC[c.id] = { sig, fps: PREV_FPS, idx: r.idx, blobs: r.blobs }; ok++; } else bad++;
+      if (renderHold === 2) loadBgEl(); renderHold = 0;
+      if (r) { dropPics(c.id); PREVC[c.id] = { sig, fps: PREV_FPS, idx: r.idx, blobs: r.blobs }; ok++; }
+      else { bad++; fails.push({ name: c.name || (MEDIA[c.media] && MEDIA[c.media].name) || "clip", why: err === "no-open" ? await whyNoOpen(MEDIA[c.media]) : "decoding stopped: " + err }); }
       freeVideoPlayers(false); await sleep(30);
     }
   })();
   await job.done; renderJob = null; renderState();
   for (const id in PREVC) if (!P.clips.find(c => c.id === id)) { dropPics(id); delete PREVC[id]; }   // forget deleted clips
-  if (!job.stop && !exporting) toast(!bad ? "⚡ Clips rendered — the preview won't flash now"
-    : ok ? `⚡ Rendered ${ok} of ${ok + bad} clips — ${bad} didn't work this time (they play the normal way). Tap ⚡ to try those again.`
-    : "Couldn't render right now — close other apps that play video and tap ⚡ again", 5000);
+  if (job.stop || exporting) return;
+  if (!bad) { toast("⚡ Clips rendered — the preview won't flash now", 4000); return; }
+  const list = fails.slice(0, 6).map(f => `• ${f.name}: ${f.why}`).join("\n");
+  if (await ask(`⚡ Rendered ${ok} of ${ok + bad} clips. ${bad === 1 ? "This one" : "These"} didn't work (${bad === 1 ? "it plays" : "they play"} the normal way):\n\n${list}\n\nSend me a screenshot of this if it keeps happening.`, "Try again")) renderAllClips();
+}
+var renderHold = 0;   // while a render retries: 1 = don't load any clip players, 2 = background paused too
+async function whyNoOpen(m) {   // find out why the video's decoder couldn't start, to show the reason
+  if (!m || !m.blob) return "the file is missing";
+  const f = new FrameSource(m);
+  try { await f.open(); const v = f.tr.video; f.close(); return `decoder busy (${f.tr.codec.split(".")[0]} ${v.width}×${v.height}) — close other video apps`; }
+  catch (e) { if (f.counted) { f.counted = false; window.__openDec--; } return ((e && e.message) || String(e)).replace("this phone can't decode", "this phone's video chip can't read") + ` (${m.type || m.blob.type || "unknown type"}, ${Math.round((m.blob.size || 0) / 1048576)} MB)`; }
 }
 // each loaded <video> player holds one of the phone's few hardware decoders: let go of the ones not needed
 function freeVideoPlayers(all) {
@@ -2532,7 +2546,7 @@ function syncV(v, target, active) {
 function sync() {
   if (exporting) return;
   if (P.bg.media && showBg) syncV(bgEl, P.bg.start + t, true);
-  for (const c of P.clips) if (c.kind === "video" && !prevCached(c) && (!renderJob || (t >= c.start && t < c.end))) { const v = el(c); if (v && v.playbackRate !== spd(c)) { try { v.playbackRate = spd(c); } catch (e) {} } syncV(v, srcT(c, t), t >= c.start && t < c.end); }
+  for (const c of P.clips) if (c.kind === "video" && !prevCached(c) && (!renderJob || (!renderHold && t >= c.start && t < c.end))) { const v = el(c); if (v && v.playbackRate !== spd(c)) { try { v.playbackRate = spd(c); } catch (e) {} } syncV(v, srcT(c, t), t >= c.start && t < c.end); }
   for (const a of P.audio) { const e = auEl(a), on = t >= a.start && t < aEnd(a), g = gainAt(a, t), tg = a.srcIn + t - a.start;
     if (e._g) { e._g.gain.value = g; e.volume = 1; } else e.volume = clamp(g, 0, 1);
     if (on && playing) { if (e.paused) { e.currentTime = tg; e.play().catch(() => {}); } else if (Math.abs(e.currentTime - tg) > 0.15) e.currentTime = tg; }
