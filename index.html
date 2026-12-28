@@ -31,6 +31,8 @@ textarea { width:100%; height:110px; user-select:text; -webkit-user-select:text;
 .rail { display:flex; flex-direction:column; align-items:center; justify-content:center; gap:12px; }
 .rail button { width:46px; height:46px; padding:0; border-radius:14px; font-size:20px; line-height:1; }
 .rail button.primary { font-size:19px; }
+#bRender.busy { animation: rpulse 1.2s ease-in-out infinite; } #bRender.done { color:#7dffb0; border-color:#7dffb0; }
+@keyframes rpulse { 50% { opacity:.45; } } #renderSt { text-align:center; min-height:14px; font-size:11px; }
 #saveLib { position:absolute; left:50%; bottom:14px; transform:translateX(-50%); z-index:5; display:none; padding:9px 16px; border-radius:22px;
            background:#2a2440; border:1px solid var(--acc); color:#fff; font-weight:600; box-shadow:0 4px 14px #0009; white-space:nowrap; }
 .tile .cut { font-size:9.5px; color:var(--acc); padding:0 5px 3px; }
@@ -108,6 +110,8 @@ video.result { width:100%; max-height:40vh; background:#000; border-radius:8px; 
     <button id="bUndo" title="Undo">↶</button>
     <button id="bRedo" title="Redo">↷</button>
     <button id="bEdit" title="Edit selected clip" style="display:none">✎</button>
+    <button id="bRender" title="Render all clips for a smooth preview">⚡</button>
+    <span id="renderSt" class="small"></span>
   </div>
   <canvas id="view" width="540" height="960"></canvas>
   <button id="saveLib">★ Save to library</button>
@@ -2423,8 +2427,9 @@ function render(ctx, W, H, time, preview) {
   const bsrc = OV && OV.bg, br = P.bg.media ? bgRect(W, H, bsrc) : null;
   if (br && (bsrc || (bgEl.readyState >= 2 && bgEl.getAttribute("src")))) ctx.drawImage(bsrc || bgEl, br[0], br[1], br[2], br[3]);
   const [rx, ry, rw, rh] = region(W, H);
-  for (const c of P.clips) { if (time < c.start || time >= c.end) continue; const ov = OV && OV.clips[c.id];
-    const gif = !ov && c.kind === "image" && GIFS[c.media], e = ov || (gif ? gifFrame(gif, srcT(c, time)) : el(c)); if (!ov && !gif && !ready(e)) continue;
+  for (const c of P.clips) { if (preview && !OV && time < c.start && time > c.start - 1.2) prevWarm(c); if (time < c.start || time >= c.end) continue; const ov = OV && OV.clips[c.id];
+    const pr = !ov && preview && c.kind === "video" ? prevFrame(c, time) : null;
+    const gif = !ov && !pr && c.kind === "image" && GIFS[c.media], e = ov || pr || (gif ? gifFrame(gif, srcT(c, time)) : el(c)); if (!ov && !pr && !gif && !ready(e)) continue;
     const [x, y, w, h] = clipRect(c, W, H, time); ctx.save(); ctx.beginPath(); ctx.rect(rx, ry, rw, rh); ctx.clip(); ctx.drawImage(e, x, y, w, h); ctx.restore();
     if (preview && c.id === sel) { ctx.save(); ctx.setLineDash([6, 4]); ctx.strokeStyle = "#8b6cff"; ctx.lineWidth = 2; ctx.strokeRect(x, y, w, h); ctx.restore(); } }
   if (preview && $("mGuides").checked && P.layout) { ctx.save(); ctx.setLineDash([5, 5]); ctx.strokeStyle = "rgba(255,255,255,.5)"; ctx.lineWidth = 1.5;
@@ -2442,6 +2447,59 @@ function drawWord(ctx, W, H, raw, typed) {
   ctx.strokeStyle = ctx.fillStyle = "rgba(0,0,0,.55)"; ctx.strokeText(text, x + sh, y + sh); ctx.fillText(text, x + sh, y + sh);
   ctx.strokeStyle = "#000"; ctx.strokeText(text, x, y); ctx.fillStyle = "#fff"; ctx.fillText(text, x, y);
 }
+
+// ============================================================ ⚡ render clips — smooth editing preview (never used by export)
+// Each video clip is decoded once, in the background, into small preview pictures. While you edit, the preview shows those
+// instead of the <video>, so clips don't flash black. Any change to a clip's part or speed just makes it show the normal way until rendered again.
+const PREVC = {};        // clip id -> { sig, fps, idx, blobs }
+const PBMP = new Map();  // "clip:picture" -> decoded picture (only a few near the playhead are kept)
+const PREV_FPS = 30;
+let renderJob = null;
+const prevSig = c => [c.media, (c.srcOffset || 0).toFixed(3), spd(c), (c.end - c.start).toFixed(3)].join("|");
+function prevCached(c) { const r = PREVC[c.id]; return r && r.sig === prevSig(c) ? r : null; }
+function prevFrame(c, time) {
+  const r = prevCached(c); if (!r) return null;
+  const j = clamp(Math.floor((time - c.start) * r.fps + 1e-6), 0, r.idx.length - 1); let bi = r.idx[j];
+  for (let k = j; bi < 0 && k >= 0; k--) bi = r.idx[k]; if (bi < 0) return null;
+  for (let a = 0; a < 12; a++) { const q = r.idx[Math.min(r.idx.length - 1, j + a * 2)]; if (q >= 0) wantPic(c.id, r, q); }   // decode what's coming next
+  for (let q = bi; q >= Math.max(0, bi - 30); q--) { const b = PBMP.get(c.id + ":" + q); if (b) return b; }   // newest picture that's ready
+  return null;
+}
+function prevWarm(c) { const r = c.kind === "video" && prevCached(c); if (r) for (let j = 0; j < Math.min(r.idx.length, 8); j++) if (r.idx[j] >= 0) wantPic(c.id, r, r.idx[j]); }
+const pending = new Set();
+function wantPic(id, r, q) { const key = id + ":" + q; if (PBMP.has(key) || pending.has(key) || !r.blobs[q]) return; pending.add(key);
+  createImageBitmap(r.blobs[q]).then(b => { pending.delete(key); if (exporting || PREVC[id] !== r) { b.close(); return; } PBMP.set(key, b);
+    if (PBMP.size > 90) { const k0 = PBMP.keys().next().value; PBMP.get(k0).close(); PBMP.delete(k0); } }).catch(() => pending.delete(key)); }
+function dropPics(id) { for (const k of [...PBMP.keys()]) if (id === undefined || k.startsWith(id + ":")) { PBMP.get(k).close(); PBMP.delete(k); } }
+function renderState() {
+  const vids = P.clips.filter(c => c.kind === "video" && MEDIA[c.media]), done = vids.filter(prevCached).length, b = $("bRender");
+  b.classList.toggle("busy", !!renderJob); b.classList.toggle("done", !renderJob && vids.length > 0 && done === vids.length);
+  $("renderSt").textContent = renderJob ? `${renderJob.i}/${renderJob.n}` : vids.length && done < vids.length && done > 0 ? `${done}/${vids.length}` : "";
+}
+async function renderAllClips() {
+  if (renderJob) { renderJob.stop = true; toast("Stopping after this clip…"); return; }
+  if (exporting) return;
+  const todo = P.clips.filter(c => c.kind === "video" && MEDIA[c.media] && !prevCached(c));
+  if (!todo.length) { toast(P.clips.some(c => c.kind === "video") ? "All video clips are already rendered ✓" : "No video clips to render"); return; }
+  const job = renderJob = { stop: false, i: 0, n: todo.length, done: null }; renderState();
+  toast(`Rendering ${todo.length} clip${todo.length === 1 ? "" : "s"} in the background — keep editing`, 3500);
+  let ok = 0;
+  job.done = (async () => {
+    for (const c of todo) {
+      if (job.stop || exporting) break; job.i++; renderState();
+      if (!P.clips.includes(c) || prevCached(c)) continue;
+      const sig = prevSig(c), snapC = { ...c };
+      try { const r = await precacheClip(snapC, view.width, view.height, PREV_FPS, snapC.end);
+        if (r) { dropPics(c.id); PREVC[c.id] = { sig, fps: PREV_FPS, idx: r.idx, blobs: r.blobs }; ok++; } } catch (e) { console.warn("render clip", e); }
+      await sleep(30);
+    }
+  })();
+  await job.done; renderJob = null; renderState();
+  for (const id in PREVC) if (!P.clips.find(c => c.id === id)) { dropPics(id); delete PREVC[id]; }   // forget deleted clips
+  if (!job.stop && !exporting) toast(ok ? "⚡ Clips rendered — the preview won't flash now" : "Couldn't render these clips on this phone — the preview works as before", 4000);
+}
+async function stopPreviewRender() { if (renderJob) { renderJob.stop = true; await renderJob.done; } dropPics(); }
+$("bRender").onclick = renderAllClips;
 
 // ============================================================ playback
 let exporting = false;
@@ -2540,7 +2598,7 @@ function renderTL() {
       d.addEventListener("pointerdown", e => dragItem(e, a, e.target.classList.contains("l") ? "l" : e.target.classList.contains("r") ? "r" : "m"));
       lane.appendChild(d); }
     lv.appendChild(lane); }
-  $("bEdit").style.display = sel || selW ? "" : "none";
+  $("bEdit").style.display = sel || selW ? "" : "none"; renderState();
   { const c = P.clips.find(x => x.id === sel), a = P.audio.find(x => x.id === sel);
     $("saveLib").style.display = (c && (c.kind === "video" || isGif(MEDIA[c.media]))) || a ? "block" : "none"; }
 }
@@ -3300,6 +3358,7 @@ $("bExp").onclick = () => { pause(); const pl = encoderPlan();
   openSheet("shExp"); };
 $("xStop").onclick = () => stopReq = true;
 $("xGo").onclick = async () => {
+  if (renderJob) { $("xStatus").textContent = "Finishing clip rendering first…"; } await stopPreviewRender();
   if (!MEDIA[P.bg.media] && !(await ask("This video has no background, so it will be black behind everything. Export anyway?", "Export"))) return;
   if (MEDIA[P.bg.media] && !showBg) { bgEl.src = MEDIA[P.bg.media].url; await ensureLoaded(bgEl); }
   const [W, H] = $("xRes").value.split("x").map(Number), fps = +$("xFps").value, dur = DUR;
