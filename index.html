@@ -85,6 +85,11 @@ textarea { width:100%; height:110px; user-select:text; -webkit-user-select:text;
 .seg { display:flex; gap:4px; margin:4px 0 10px; } .seg button { flex:1; padding:6px; font-size:12px; } .seg button.on { background:var(--acc); border-color:var(--acc); color:#fff; }
 .tile .del { flex:0 0 34px !important; color:var(--warn); }
 .tile .used { font-size:9px; color:var(--mute); padding:0 5px 3px; }
+.tile { position:relative; -webkit-user-select:none; user-select:none; -webkit-touch-callout:none; } .tile img { -webkit-touch-callout:none; pointer-events:none; }
+.selecting .tile { opacity:.55; } .selecting .tile.picked { opacity:1; outline:3px solid var(--acc); outline-offset:-3px; }
+.tile.picked::after { content:"✓"; position:absolute; top:6px; right:6px; width:26px; height:26px; border-radius:50%; background:var(--acc); color:#fff; font-weight:900; display:flex; align-items:center; justify-content:center; }
+.selbar { display:none; position:sticky; top:0; z-index:5; gap:6px; align-items:center; background:var(--panel); padding:8px 0; } .selbar.on { display:flex; }
+.selbar .n { flex:1; font-weight:700; } .selbar .del { color:#fff; background:var(--warn); border-color:var(--warn); }
 .proj { display:flex; align-items:center; gap:6px; padding:7px 0; border-bottom:1px solid var(--line); }
 .proj b { flex:1; font-weight:500; font-size:13px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
 .proj.cur b { color:var(--acc); }
@@ -195,6 +200,7 @@ video.result { width:100%; max-height:40vh; background:#000; border-radius:8px; 
   <div class="row"><button id="lImport" class="primary">+ Import files</button><button id="lSound">🔊 Extract audio</button></div>
   <div class="small">Files of <b>this video only</b>. Add = put in at the playhead · Sound = take a video's audio · 🗑 = delete. Deleting this video deletes these files.</div>
   <div class="small" id="libInfo"></div>
+  <div class="selbar" id="libSel"><span class="n"></span><button class="all">Select all</button><button class="del">🗑 Delete</button><button class="x">Cancel</button></div>
   <div id="bin"></div>
 </div>
 <!-- choose the part of a video -->
@@ -224,6 +230,7 @@ video.result { width:100%; max-height:40vh; background:#000; border-radius:8px; 
   <div class="small">Files you use in many videos (reaction clips, sound effects, music…). They stay here for every video and are never deleted with a project.</div>
   <div class="seg" style="margin-top:10px"><button id="fvTabCuts" class="on">✂ Saved clips</button><button id="fvTabFiles">📁 Added files</button></div>
   <div class="small" id="favInfo"></div>
+  <div class="selbar" id="favSel"><span class="n"></span><button class="all">Select all</button><button class="del">🗑 Delete</button><button class="x">Cancel</button></div>
   <div id="fav" style="display:grid;grid-template-columns:repeat(3,1fr);gap:8px;margin-top:8px"></div>
 </div>
 <!-- menu -->
@@ -277,6 +284,7 @@ video.result { width:100%; max-height:40vh; background:#000; border-radius:8px; 
   <div id="xResult"></div>
 </div>
 <div id="toast"></div>
+<div id="saveWarn" style="display:none;position:fixed;left:10px;right:10px;top:8px;z-index:60;background:#5a2a00;border:1px solid #ff9a3d;color:#ffd9b0;border-radius:10px;padding:9px 12px;font-size:13px"></div>
 <div id="ask"><div><p id="askMsg"></p><input type="text" id="askIn" autocomplete="off" spellcheck="false"><div class="r"><button id="askNo">Cancel</button><button id="askYes" class="primary" style="background:var(--warn);border-color:var(--warn)">Delete</button></div></div></div>
 <input type="file" id="fMedia" accept="image/*,video/*,audio/*" multiple hidden>
 <input type="file" id="fSoundOnly" accept="video/*" multiple hidden>
@@ -2212,18 +2220,41 @@ function idb() {
   return new Promise(res => {
     try { const r = indexedDB.open("histgist-mobile", 1);
       r.onupgradeneeded = () => { r.result.createObjectStore("media", { keyPath: "id" }); r.result.createObjectStore("projects", { keyPath: "name" }); };
-      r.onsuccess = () => res(r.result); r.onerror = () => res(null);
-    } catch (e) { res(null); }
+      r.onsuccess = () => { const db = r.result;
+        // Android can close the connection by itself (app update, low memory, long time in the background): forget it so the next save reconnects
+        db.onclose = () => { if (DB === db) DB = null; }; db.onversionchange = () => { try { db.close(); } catch (e) {} if (DB === db) DB = null; };
+        res(db); };
+      r.onerror = () => { lastIdbErr = (r.error && r.error.name) || "open failed"; res(null); }; r.onblocked = () => {};
+    } catch (e) { lastIdbErr = e.name || "open failed"; res(null); }
   });
 }
-function idbOp(store, mode, fn) {
+let lastIdbErr = "";
+async function idbRetry() { for (let i = 0; i < 4; i++) { const d = await idb(); if (d) return d; await sleep(400 * (i + 1)); } return null; }
+function idbOnce(store, mode, fn) {
   return new Promise(res => {
-    if (!DB) return res(null);
+    if (!DB) return res({ fail: true });
     try { const tx = DB.transaction(store, mode), st = tx.objectStore(store), r = fn(st);
-      tx.oncomplete = () => res(r && r.result !== undefined ? r.result : true); tx.onerror = tx.onabort = () => res(null);
-    } catch (e) { res(null); }
+      tx.oncomplete = () => res({ v: r && r.result !== undefined ? r.result : true });
+      tx.onerror = tx.onabort = () => { lastIdbErr = (tx.error && tx.error.name) || "error"; res({ fail: true, quota: lastIdbErr === "QuotaExceededError" }); };
+    } catch (e) { lastIdbErr = e.name || "error"; res({ fail: true }); }
   });
 }
+async function idbOp(store, mode, fn) {   // try, and if the connection was lost: reconnect and try again
+  for (let attempt = 0; attempt < 3; attempt++) {
+    if (!DB) DB = await idbRetry();
+    const r = await idbOnce(store, mode, fn); if (!r.fail) { if (UNSAVED.size && mode === "readwrite" && !savingUnsaved) saveUnsaved(); return r.v; }
+    if (r.quota) return null; DB = null; await sleep(150);
+  }
+  return null;
+}
+// files that couldn't be written yet: keep trying, so they're never lost when the app closes
+const UNSAVED = new Set(); let savingUnsaved = false;
+const mediaRecord = m => ({ id: m.id, name: m.name, kind: m.kind, w: m.w, h: m.h, duration: m.duration, blob: m.blob, added: m.added, thumb: m.thumb, isBg: !!m.isBg, lib: !!m.lib, keep: !!m.keep });
+async function saveUnsaved() { if (savingUnsaved) return; savingUnsaved = true;
+  try { for (const id of [...UNSAVED]) { const m = MEDIA[id]; if (!m) { UNSAVED.delete(id); continue; }
+      if (await idbOp("media", "readwrite", st => st.put(mediaRecord(m)))) { UNSAVED.delete(id); m.unsaved = false; } else break; } } finally { savingUnsaved = false; }
+  if (!UNSAVED.size) $("saveWarn") && ($("saveWarn").style.display = "none"); }
+document.addEventListener("visibilitychange", () => { if (document.hidden && UNSAVED.size) saveUnsaved(); });
 
 // ============================================================ media library
 const MEDIA = {};   // id -> {id,name,kind,w,h,duration,blob,url}
@@ -2247,9 +2278,26 @@ async function importFile(file, opts = {}) {
   MEDIA[m.id] = m;
   if (opts.lib) m.lib = true; else if (!opts.isBg) claim(m); else m.isBg = true;
   m.thumb = await makeThumb(m);
-  if (!opts.noSave) { const ok = await idbOp("media", "readwrite", st => st.put({ id: m.id, name: m.name, kind, w: m.w, h: m.h, duration: m.duration, blob: file, added: m.added, thumb: m.thumb, isBg: !!m.isBg, lib: !!m.lib }));
-    if (!ok) m.unsaved = true; }
+  if (!opts.noSave) { const ok = await idbOp("media", "readwrite", st => st.put(mediaRecord(m)));
+    if (!ok) { m.unsaved = true; UNSAVED.add(m.id); showSaveWarn(); } else await relinkMissing(m); }
   return m;
+}
+function showSaveWarn() {
+  const full = lastIdbErr === "QuotaExceededError";
+  $("saveWarn").textContent = `⚠ ${UNSAVED.size} file${UNSAVED.size === 1 ? "" : "s"} couldn't be saved to the phone yet` + (full ? " — the app's storage is full. Delete old files in ☰ More." : " — keep the app open, it's retrying. Tap to retry now.");
+  $("saveWarn").style.display = ""; }
+// a file came back (added again or restored): reconnect saved clips and videos that lost it
+let relinked = 0;
+const baseName = n => String(n || "").replace(/^✂\s*/, "").replace(/\.[a-z0-9]{2,4}$/i, "").trim().toLowerCase();
+async function relinkMissing(m) {
+  const same = x => x && (baseName(x) === baseName(m.name));
+  let n = 0;
+  for (const p of PRESETS) if (!MEDIA[p.media] && (same(p.file) || (!p.file && same(p.name))) && (p.kind === "audio") === (m.kind === "audio")) { p.media = m.id; n++; }
+  if (n) { savePresets(); await keepMedia(m, true); }
+  const fix = it => { if (!MEDIA[it.media] && same(it.name) && (it.kind === undefined ? m.kind === "audio" : (it.kind === "video") === (m.kind === "video"))) { it.media = m.id; return true; } return false; };
+  let here = 0; for (const c of P.clips) if (fix(c)) here++; for (const a of P.audio) if (!MEDIA[a.media] && same(a.name) && m.kind === "audio") { a.media = m.id; here++; }
+  if (here) { if (!P.media.includes(m.id)) P.media.push(m.id); renderTL(); }
+  relinked += n + here; return n + here;
 }
 // small JPEG preview so the library never has to load whole videos
 async function makeThumb(m) {
@@ -2266,8 +2314,13 @@ async function makeThumb(m) {
   } catch (e) { return null; }
 }
 async function loadLibrary() {
-  const all = await idbOp("media", "readonly", st => st.getAll()); if (!all) return;
-  for (const r of all) if (!MEDIA[r.id]) MEDIA[r.id] = { ...r, url: URL.createObjectURL(r.blob), thumbUrl: r.thumb ? URL.createObjectURL(r.thumb) : null };
+  let all = await idbOp("media", "readonly", st => st.getAll());
+  if (!all) {   // reading everything at once failed: read one by one
+    all = []; await idbOp("media", "readonly", st => { const r = st.openCursor(); r.onsuccess = () => { const c = r.result; if (c) { all.push(c.value); c.continue(); } }; return null; });
+  }
+  for (const r of all) { if (MEDIA[r.id] || !r.blob) continue;
+    try { MEDIA[r.id] = { ...r, url: URL.createObjectURL(r.blob), thumbUrl: r.thumb ? URL.createObjectURL(r.thumb) : null }; } catch (e) {} }
+  return all.length;
 }
 const AB = {};   // decoded audio per media id
 let actx = null;
@@ -2704,7 +2757,7 @@ $("tlin").addEventListener("click", e => { if (e.target.closest(".clip,.aclip,.w
 // ============================================================ selection / inspector
 const selClip = () => P.clips.find(c => c.id === sel), selSound = () => P.audio.find(a => a.id === sel);
 function select(id) { sel = id; selW = null; renderTL(); fillEdit(); }
-function openSheet(id) { document.querySelectorAll(".sheet").forEach(s => s.classList.toggle("open", s.id === id)); $("scrim").classList.toggle("on", !!id); }
+function openSheet(id) { if (SELX.on) { SELX.on = false; SELX.ids.clear(); } document.querySelectorAll(".sheet").forEach(s => s.classList.toggle("open", s.id === id)); $("scrim").classList.toggle("on", !!id); }
 document.querySelectorAll("[data-close]").forEach(b => b.onclick = () => openSheet(null));
 $("scrim").onclick = () => openSheet(null);
 function openEdit() { if (!sel) return; fillEdit(); openSheet("shEdit"); }
@@ -3042,6 +3095,54 @@ async function thumbFor(m) {   // older files without a thumbnail: make one once
   if (!m.thumb) { m.thumb = await makeThumb(m); if (m.thumb) { const r = await idbOp("media", "readonly", st => st.get(m.id)); if (r) { r.thumb = m.thumb; idbOp("media", "readwrite", st => st.put(r)); } } }
   if (m.thumb) m.thumbUrl = URL.createObjectURL(m.thumb); return m.thumbUrl;
 }
+// ---------- select many: press and hold a file, then tap others, then delete them together
+var SELX = { on: false, where: null, ids: new Set() };
+function pickable(d, key, where, rerender) {
+  if (SELX.on && SELX.where === where && SELX.ids.has(key)) d.classList.add("picked");
+  let timer = 0, x0 = 0, y0 = 0, longed = false;
+  d.addEventListener("contextmenu", e => e.preventDefault());
+  d.addEventListener("pointerdown", e => { x0 = e.clientX; y0 = e.clientY; longed = false; clearTimeout(timer);
+    timer = setTimeout(() => { longed = true; if (!SELX.on || SELX.where !== where) { SELX.on = true; SELX.where = where; SELX.ids.clear(); }
+      SELX.ids.add(key); try { navigator.vibrate && navigator.vibrate(25); } catch (er) {} rerender(); }, 450); });
+  d.addEventListener("pointermove", e => { if (Math.hypot(e.clientX - x0, e.clientY - y0) > 10) clearTimeout(timer); });
+  for (const ev of ["pointerup", "pointercancel", "pointerleave"]) d.addEventListener(ev, () => clearTimeout(timer));
+  d.addEventListener("click", e => { if (longed) { longed = false; e.stopPropagation(); e.preventDefault(); return; }
+    if (!SELX.on || SELX.where !== where) return; e.stopPropagation(); e.preventDefault();
+    if (SELX.ids.has(key)) SELX.ids.delete(key); else SELX.ids.add(key); if (!SELX.ids.size) SELX.on = false; rerender(); }, true);
+}
+function selBar(barId, gridId, where, allKeys, rerender, doDelete) {
+  const bar = $(barId), on = SELX.on && SELX.where === where; bar.classList.toggle("on", on); $(gridId).classList.toggle("selecting", on);
+  if (!on) return; bar.querySelector(".n").textContent = `${SELX.ids.size} selected`;
+  bar.querySelector(".all").textContent = SELX.ids.size === allKeys.length ? "Select none" : "Select all";
+  bar.querySelector(".all").onclick = () => { if (SELX.ids.size === allKeys.length) SELX.ids.clear(); else allKeys.forEach(k => SELX.ids.add(k)); if (!SELX.ids.size) SELX.on = false; rerender(); };
+  bar.querySelector(".x").onclick = () => { SELX.on = false; SELX.ids.clear(); rerender(); };
+  bar.querySelector(".del").onclick = async () => { const keys = [...SELX.ids]; if (!keys.length) return; if (await doDelete(keys)) { SELX.on = false; SELX.ids.clear(); } rerender(); };
+}
+async function bulkDeletePresets(ids) {
+  const ps = PRESETS.filter(p => ids.includes(p.id)); if (!ps.length) return false;
+  if (!(await ask(`Delete ${ps.length} saved clip${ps.length === 1 ? "" : "s"} from your library? Videos that already use them aren't changed.`))) return false;
+  PRESETS = PRESETS.filter(p => !ids.includes(p.id)); savePresets();
+  for (const mid of new Set(ps.map(p => p.media))) { const m = MEDIA[mid]; if (m && !PRESETS.some(x => x.media === mid)) await keepMedia(m, false); }
+  toast(`Deleted ${ps.length} saved clip${ps.length === 1 ? "" : "s"}`); return true;
+}
+async function bulkDeleteFav(ids) {
+  const ms = ids.map(id => MEDIA[id]).filter(Boolean); if (!ms.length) return false;
+  const set = new Set(ms.map(m => m.id)), all = await allProjects(), users = all.filter(p => [...usedIds(p)].some(id => set.has(id))).map(p => p.name);
+  const here = P.clips.some(c => set.has(c.media)) || P.audio.some(a => set.has(a.media));
+  let msg = `Delete ${ms.length} file${ms.length === 1 ? "" : "s"} from your library?`;
+  if (users.length || here) msg += ` Some are used in: ${[...new Set([...(here ? [P.name || "this video"] : []), ...users])].join(", ")} — they'll be removed from those too.`;
+  if (!(await ask(msg))) return false;
+  snap(); P.clips = P.clips.filter(c => !set.has(c.media)); P.audio = P.audio.filter(a => !set.has(a.media));
+  for (const p of all) if ([...usedIds(p)].some(id => set.has(id))) { p.clips = (p.clips || []).filter(c => !set.has(c.media)); p.audio = (p.audio || []).filter(a => !set.has(a.media));
+    p.media = (p.media || []).filter(x => !set.has(x)); await idbOp("projects", "readwrite", st => st.put(p)); }
+  await purgeMedia([...set]); if (P.name) await saveProject(true); refreshAll(); toast(`Deleted ${ms.length} file${ms.length === 1 ? "" : "s"}`); return true;
+}
+async function bulkDeleteImported(ids) {
+  const ms = ids.map(id => MEDIA[id]).filter(Boolean); if (!ms.length) return false;
+  if (!(await ask(`Remove ${ms.length} file${ms.length === 1 ? "" : "s"} from this video? Their clips here are removed too. Files in your ★ Library or used by other videos are kept there.`, "Remove"))) return false;
+  snap(); for (const m of ms) await deleteMedia(m, true);
+  if (P.name) await saveProject(true); refreshAll(); toast(`Removed ${ms.length} file${ms.length === 1 ? "" : "s"}`); return true;
+}
 async function renderLib() {
   const mine = usedIds(P);
   const items = Object.values(MEDIA).filter(m => mine.has(m.id) && m.id !== P.bg.media && !m.isBg).sort((a, b) => (b.added || 0) - (a.added || 0)), g = $("bin"); g.innerHTML = "";
@@ -3055,7 +3156,8 @@ async function renderLib() {
     d.querySelector(".a").onclick = () => { openSheet(null); if (m.isBg) { snap(); setBg(m); sync(); toast("Background set"); } else use(m); };
     const s2 = d.querySelector(".s"); if (s2) s2.onclick = async () => { const snd = await soundOfVideo(m); if (snd) { addSound(snd, t, null, { sound: true }); openSheet(null); } };
     d.querySelector(".del").onclick = () => deleteMedia(m); d.querySelector(".rn").onclick = () => renameMedia(m);
-    g.appendChild(d); }
+    pickable(d, m.id, "imported", renderLib); g.appendChild(d); }
+  selBar("libSel", "bin", "imported", items.map(m => m.id), renderLib, bulkDeleteImported);
 }
 // ---------- ★ Library: files kept for every video
 // ---------- saved cuts: a video/sound clip exactly as it was cut (in/out, zoom, volume, fades), reusable in any video
@@ -3067,14 +3169,20 @@ async function keepMedia(m, on) {   // a file a saved cut needs is never deleted
 async function saveSelToLibrary() {
   const c = P.clips.find(x => x.id === sel && (x.kind === "video" || isGif(MEDIA[x.media]))), a = P.audio.find(x => x.id === sel), it = c || a; if (!it) return;
   const m = MEDIA[it.media]; if (!m) return toast("Can't find this clip's file");
-  const p = c ? { id: uid(), kind: c.kind === "video" ? "video" : "gif", media: m.id, name: c.name, in: c.srcOffset || 0, out: (c.srcOffset || 0) + (c.end - c.start) * spd(c), speed: spd(c), zoom: c.zoom ?? 1, panX: c.panX || 0, panY: c.panY || 0, keys: c.keys ? JSON.parse(JSON.stringify(c.keys)) : undefined, added: Date.now() }
-              : { id: uid(), kind: "audio", media: m.id, name: a.name, in: a.srcIn, out: a.srcOut, volume: a.volume ?? 1, fadeIn: a.fadeIn || 0, fadeOut: a.fadeOut || 0, words: a.words || [], added: Date.now() };
+  const p = c ? { id: uid(), file: m.name, kind: c.kind === "video" ? "video" : "gif", media: m.id, name: c.name, in: c.srcOffset || 0, out: (c.srcOffset || 0) + (c.end - c.start) * spd(c), speed: spd(c), zoom: c.zoom ?? 1, panX: c.panX || 0, panY: c.panY || 0, keys: c.keys ? JSON.parse(JSON.stringify(c.keys)) : undefined, added: Date.now() }
+              : { id: uid(), file: m.name, kind: "audio", media: m.id, name: a.name, in: a.srcIn, out: a.srcOut, volume: a.volume ?? 1, fadeIn: a.fadeIn || 0, fadeOut: a.fadeOut || 0, words: a.words || [], added: Date.now() };
   PRESETS.push(p); savePresets(); await keepMedia(m, true);
   toast(`★ Saved to library: ${p.name} (${(p.out - p.in).toFixed(1)}s)`);
 }
 $("saveLib").onclick = saveSelToLibrary;
-$("fvTabCuts").onclick = () => { favTab = "cuts"; renderFav(); };
-$("fvTabFiles").onclick = () => { favTab = "files"; renderFav(); };
+$("saveWarn").onclick = () => saveUnsaved().then(() => UNSAVED.size && showSaveWarn());
+async function checkMissing() {   // saved clips whose files are gone: explain once per session, with what to do
+  const lost = PRESETS.filter(p => !MEDIA[p.media]); if (!lost.length || !DB) return;
+  let prot = ""; try { prot = (await navigator.storage.persisted()) ? "" : "\n\nTip: your phone hasn't protected this app's storage yet, so Chrome may clear files when space runs low. Keep a backup (☰ More → Backup)."; } catch (e) {}
+  if (await ask(`${lost.length} saved clip${lost.length === 1 ? "" : "s"} lost ${lost.length === 1 ? "its file" : "their files"} (the clip settings are still here).\n\nTo get them back:\n• Add the same file again (+ Add to library or + Media) — every saved clip that used it reconnects automatically, or\n• ☰ More → Restore from backup, if you have one.${prot}`, "Open Library")) { favTab = "cuts"; renderFav(); openSheet("shFav"); }
+}
+$("fvTabCuts").onclick = () => { favTab = "cuts"; SELX.on = false; SELX.ids.clear(); renderFav(); };
+$("fvTabFiles").onclick = () => { favTab = "files"; SELX.on = false; SELX.ids.clear(); renderFav(); };
 function usePreset(p) {
   const m = MEDIA[p.media]; if (!m) return toast("This saved clip's file is missing");
   claim(m);
@@ -3107,7 +3215,7 @@ function renderFav() {
     if (m && p.kind !== "audio") thumbFor(m).then(u => { if (u) d.querySelector("img").src = u; });
     d.querySelector(".a").onclick = () => { usePreset(p); openSheet(null); toast("Added saved clip"); };
     d.querySelector(".del").onclick = () => deletePreset(p);
-    g.appendChild(d);
+    pickable(d, p.id, "cuts", renderFav); g.appendChild(d);
   }
   if (tab === "files") for (const m of items) { const d = document.createElement("div"); d.className = "tile";
     d.innerHTML = (m.kind === "audio" ? `<div class="au">🎵</div>` : `<img class="th" alt="">`) +
@@ -3117,7 +3225,9 @@ function renderFav() {
     d.querySelector(".a").onclick = () => { openSheet(null); claim(m); if (m.kind === "audio") addSound(m, t, null, { sound: true }); else addPicked(m, t); if (m.kind === "audio" || m.kind === "image" && !isGif(m)) toast("Added from library — it's now in this video's Imported tab too"); };
     const s2 = d.querySelector(".s"); if (s2) s2.onclick = async () => { const snd = await soundOfVideo(m); if (snd) toast("Sound saved to the library"); };
     d.querySelector(".del").onclick = () => deleteFav(m); d.querySelector(".rn").onclick = () => renameMedia(m);
-    g.appendChild(d); }
+    pickable(d, m.id, "files", renderFav); g.appendChild(d); }
+  if (tab === "cuts") selBar("favSel", "fav", "cuts", PRESETS.map(p => p.id), renderFav, bulkDeletePresets);
+  else selBar("favSel", "fav", "files", items.map(m => m.id), renderFav, bulkDeleteFav);
 }
 async function deleteFav(m) {
   const users = (await allProjects()).filter(p => usedIds(p).has(m.id)).map(p => p.name);
@@ -3170,15 +3280,15 @@ async function purgeMedia(ids) {   // remove files from the phone for good
     delete MEDIA[id]; delete AB[id]; delete PEAKS[id];
     await idbOp("media", "readwrite", st => st.delete(id)); }
 }
-async function deleteMedia(m) {
+async function deleteMedia(m, quiet) {
   const inTimeline = P.clips.some(c => c.media === m.id) || P.audio.some(a => a.media === m.id) || P.bg.media === m.id;
   const others = (await allProjects()).filter(p => p.name !== P.name && usedIds(p).has(m.id)).map(p => p.name);
   let msg = `Delete "${m.name}"?`;
   if (inTimeline) msg += " It's used in this video — those clips will be removed too.";
   if (others.length) msg = `Remove "${m.name}" from this video?` + (inTimeline ? " Its clips here will be removed." : "");
   if (m.lib || m.keep) msg = `Remove "${m.name}" from this video?` + (inTimeline ? " Its clips here will be removed." : "") + " It stays in your ★ Library.";
-  if (!(await ask(msg, others.length || m.lib ? "Remove" : "Delete"))) return;
-  snap();
+  if (!quiet && !(await ask(msg, others.length || m.lib ? "Remove" : "Delete"))) return;
+  if (!quiet) snap();
   P.clips = P.clips.filter(c => c.media !== m.id); P.audio = P.audio.filter(a => a.media !== m.id); P.media = P.media.filter(x => x !== m.id);
   if (P.bg.media === m.id) { P.bg.media = null; bgEl.removeAttribute("src"); }
   if (!others.length && !m.lib && !m.keep) {
@@ -3187,6 +3297,7 @@ async function deleteMedia(m) {
       p.media = (p.media || []).filter(x => x !== m.id); if (p.bg && p.bg.media === m.id) p.bg.media = null; await idbOp("projects", "readwrite", st => st.put(p)); }
     try { if (localStorage.getItem("hg_bg") === m.id) localStorage.removeItem("hg_bg"); } catch (e) {}
   }
+  if (quiet) return;
   if (P.name) await saveProject(true);
   refreshAll(); renderLib(); toast("Deleted");
 }
@@ -3285,7 +3396,8 @@ $("mVoice").onclick = () => $("fVoice").click();
 $("fMedia").onchange = async e => { const files = [...e.target.files]; e.target.value = ""; let time = t;
   for (const f of files) { toast("Importing " + f.name + "…", 20000); const m = await importFile(f, { lib: pickMode === "lib" });
     if (pickMode === "media") { if (m.kind === "audio") addSound(m, time); else { const c = await addPicked(m, time); if (c) time = c.end; } } }
-  renderLib(); renderFav(); toast(pickMode === "media" ? "Added" : pickMode === "lib" ? "Saved to library" : "Imported"); };
+  renderLib(); renderFav(); const rl = relinked; relinked = 0;
+  toast((pickMode === "media" ? "Added" : pickMode === "lib" ? "Saved to library" : "Imported") + (rl ? ` · 🔗 ${rl} saved clip${rl === 1 ? "" : "s"} reconnected` : ""), rl ? 4000 : 2000); };
 $("fVoice").onchange = async e => { const files = [...e.target.files]; e.target.value = ""; for (const f of files) { toast("Importing " + f.name + "…", 20000); const m = await importFile(f, { kind: "audio" }); addSound(m); }
   renderLib(); openSheet(null); toast("Voice added — open ☰ More → Make captions"); };
 $("mBg").onclick = () => $("fBg").click();
@@ -3342,7 +3454,8 @@ async function listProjects() {
   const row = (label, ids) => ids.length ? `• ${label}: ${ids.length} file${ids.length > 1 ? "s" : ""}, ${Math.round(sum(ids))} MB<br>` : "";
   let extra = ""; try { const e = await navigator.storage.estimate(); const gap = e.usage / 1048576 - filesMB;
     if (gap > 50) extra = `• Space from deleted files that Chrome hasn't given back yet: ~${Math.round(gap)} MB (Chrome frees it by itself later)<br>`; } catch (e) {}
-  $("storeBreak").innerHTML = `${files} files saved (${Math.round(filesMB)} MB):<br>` + row("Background video(s)", bgIds) + row("This video (open now)", curIds) +
+  let prot = ""; try { prot = (await navigator.storage.persisted()) ? "🔒 Protected: Chrome won't clear these files to free space<br>" : "⚠ Not protected yet: Chrome may clear files when phone space is low — keep a backup<br>"; } catch (e) {}
+  $("storeBreak").innerHTML = prot + `${files} files saved (${Math.round(filesMB)} MB):<br>` + row("Background video(s)", bgIds) + row("This video (open now)", curIds) +
     row("Your saved videos", savedIds) + row("★ Library", libIds) + row("Old files not in any video", oldIds) + extra;
   $("cleanRow").style.display = orph.length ? "" : "none";
   $("mClean").textContent = `🧹 Delete ${orph.length} old file${orph.length === 1 ? "" : "s"} that aren't in any video (${Math.round(mb)} MB)`;
@@ -3821,8 +3934,9 @@ window.addEventListener("resize", renderTL);
 
 // ============================================================ start
 (async () => {
-  DB = await idb(); await loadLibrary(); fillBackupInfo();
-  try { if (navigator.storage && navigator.storage.persist) navigator.storage.persist(); } catch (e) {}
+  DB = await idbRetry(); await loadLibrary(); fillBackupInfo();
+  try { if (navigator.storage && navigator.storage.persist && !(await navigator.storage.persisted())) await navigator.storage.persist(); } catch (e) {}
+  setTimeout(checkMissing, 1500);
   try { const id = localStorage.getItem("hg_bg"); if (id && MEDIA[id]) { setBg(MEDIA[id]); P.bg.start = Math.round(Math.random() * Math.max(0, MEDIA[id].duration - 40)); } } catch (e) {}
   refreshAll(); renderLib(); listProjects(); requestAnimationFrame(tick);
   if (!P.bg.media) setTimeout(() => toast("Start: ☰ More → choose your background video and add your voice", 5000), 600);
