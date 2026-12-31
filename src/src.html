@@ -2241,6 +2241,47 @@ async function idbOp(store, mode, fn) {   // try, and if the connection was lost
   }
   return null;
 }
+// ============================================================ safety copies
+// Chrome keeps the main database in one place; if the phone kills Chrome mid-export that database can be thrown away.
+// So every file is also copied into a separate private folder, and every video into that folder AND a small text store.
+const MIR = {};
+async function mirDirs() { try { if (!MIR.d) { const root = await navigator.storage.getDirectory(); MIR.d = { media: await root.getDirectoryHandle("media", { create: true }), proj: await root.getDirectoryHandle("projects", { create: true }) }; } return MIR.d; } catch (e) { return null; } }
+async function mirPut(dir, name, data) { try { const fh = await dir.getFileHandle(name, { create: true }); if (!fh.createWritable) return false; const w = await fh.createWritable(); await w.write(data); await w.close(); return true; } catch (e) { return false; } }
+async function mirDel(dir, name) { try { await dir.removeEntry(name); } catch (e) {} }
+let mirQ = Promise.resolve();   // one copy at a time, in the background
+function mirrorMedia(m) { if (!m || !m.blob || m.isBg) return; mirQ = mirQ.then(async () => { const d = await mirDirs(); if (!d) return;
+  const { blob, thumb, url, thumbUrl, ...meta } = { ...m }; for (const k of ["unsaved"]) delete meta[k];
+  if (await mirPut(d.media, m.id + ".bin", m.blob)) await mirPut(d.media, m.id + ".json", JSON.stringify({ ...meta, type: m.blob.type || "" })); }).catch(() => {}); }
+function mirrorMeta(m) { if (!m || m.isBg) return; mirQ = mirQ.then(async () => { const d = await mirDirs(); if (!d) return;
+  try { await d.media.getFileHandle(m.id + ".bin"); } catch (e) { return; }
+  const { blob, thumb, url, thumbUrl, unsaved, ...meta } = { ...m }; await mirPut(d.media, m.id + ".json", JSON.stringify({ ...meta, type: (m.blob && m.blob.type) || "" })); }).catch(() => {}); }
+function unmirrorMedia(id) { mirQ = mirQ.then(async () => { const d = await mirDirs(); if (d) { await mirDel(d.media, id + ".bin"); await mirDel(d.media, id + ".json"); } }).catch(() => {}); }
+const pjKey = n => encodeURIComponent(n).slice(0, 180) + ".json";
+function mirrorProject(pr) { const json = JSON.stringify(pr);
+  try { const all = JSON.parse(localStorage.getItem("hg_pj") || "{}"); all[pr.name] = pr;
+    const names = Object.keys(all).sort((a, b) => (all[b].saved || 0) - (all[a].saved || 0)); for (const n of names.slice(25)) delete all[n];
+    localStorage.setItem("hg_pj", JSON.stringify(all)); } catch (e) {}
+  mirQ = mirQ.then(async () => { const d = await mirDirs(); if (d) await mirPut(d.proj, pjKey(pr.name), json); }).catch(() => {}); }
+function unmirrorProject(name) { try { const all = JSON.parse(localStorage.getItem("hg_pj") || "{}"); delete all[name]; localStorage.setItem("hg_pj", JSON.stringify(all)); } catch (e) {}
+  mirQ = mirQ.then(async () => { const d = await mirDirs(); if (d) await mirDel(d.proj, pjKey(name)); }).catch(() => {}); }
+function noteCounts() { try { localStorage.setItem("hg_stats", JSON.stringify({ media: Object.keys(MEDIA).length, at: Date.now() })); } catch (e) {} }
+async function recoverFromCopies() {   // put back anything the main database lost
+  let files = 0, vids = 0; const d = await mirDirs();
+  if (d) { try { for await (const [name, h] of d.media.entries()) { if (!name.endsWith(".json")) continue; const id = name.slice(0, -5); if (MEDIA[id]) continue;
+      try { const meta = JSON.parse(await (await h.getFile()).text()); const bf = await (await d.media.getFileHandle(id + ".bin")).getFile();
+        const blob = new Blob([bf], { type: meta.type || bf.type }); delete meta.type;
+        const rec = { ...meta, id, blob }; if (await idbOp("media", "readwrite", st => st.put(rec))) { MEDIA[id] = { ...rec, url: URL.createObjectURL(blob), thumbUrl: null }; files++; } } catch (e) {} } } catch (e) {} }
+  const have = new Set((await allProjects()).map(x => x.name)), cand = {};
+  try { Object.assign(cand, JSON.parse(localStorage.getItem("hg_pj") || "{}")); } catch (e) {}
+  if (d) { try { for await (const [name, h] of d.proj.entries()) { try { const pr = JSON.parse(await (await h.getFile()).text()); if (!cand[pr.name] || (pr.saved || 0) > (cand[pr.name].saved || 0)) cand[pr.name] = pr; } catch (e) {} } } catch (e) {} }
+  for (const pr of Object.values(cand)) if (pr && pr.name && !have.has(pr.name)) { if (await idbOp("projects", "readwrite", st => st.put(pr))) vids++; }
+  return { files, vids };
+}
+// existing files that have no safety copy yet (from before this update): copy them once, quietly
+async function mirrorAllOnce() { const d = await mirDirs(); if (!d) return; for (const m of Object.values(MEDIA)) { if (m.isBg) continue;
+  try { await d.media.getFileHandle(m.id + ".json"); } catch (e) { mirrorMedia(m); } }
+  for (const pr of await allProjects()) mirrorProject(pr); }
+
 // files that couldn't be written yet: keep trying, so they're never lost when the app closes
 const UNSAVED = new Set(); let savingUnsaved = false;
 const mediaRecord = m => ({ id: m.id, name: m.name, kind: m.kind, w: m.w, h: m.h, duration: m.duration, blob: m.blob, added: m.added, thumb: m.thumb, isBg: !!m.isBg, lib: !!m.lib, keep: !!m.keep });
@@ -2273,7 +2314,8 @@ async function importFile(file, opts = {}) {
   if (opts.lib) m.lib = true; else if (!opts.isBg) claim(m); else m.isBg = true;
   m.thumb = await makeThumb(m);
   if (!opts.noSave) { const ok = await idbOp("media", "readwrite", st => st.put(mediaRecord(m)));
-    if (!ok) { m.unsaved = true; UNSAVED.add(m.id); showSaveWarn(); } else await relinkMissing(m); }
+    if (!ok) { m.unsaved = true; UNSAVED.add(m.id); showSaveWarn(); } else { await relinkMissing(m); noteCounts(); }
+    mirrorMedia(m); }
   return m;
 }
 function showSaveWarn() {
@@ -3083,7 +3125,7 @@ $("fTs").onchange = async e => {
 };
 
 // ============================================================ library UI
-async function renameStored(m) { const r = await idbOp("media", "readonly", st => st.get(m.id)); if (r) { r.name = m.name; r.duration = m.duration; await idbOp("media", "readwrite", st => st.put(r)); } }
+async function renameStored(m) { const r = await idbOp("media", "readonly", st => st.get(m.id)); if (r) { r.name = m.name; r.duration = m.duration; await idbOp("media", "readwrite", st => st.put(r)); } mirrorMeta(m); }
 async function thumbFor(m) {   // older files without a thumbnail: make one once, then keep it
   if (m.thumbUrl || m.kind === "audio") return m.thumbUrl;
   if (!m.thumb) { m.thumb = await makeThumb(m); if (m.thumb) { const r = await idbOp("media", "readonly", st => st.get(m.id)); if (r) { r.thumb = m.thumb; idbOp("media", "readwrite", st => st.put(r)); } } }
@@ -3158,7 +3200,7 @@ async function renderLib() {
 let PRESETS = []; try { PRESETS = JSON.parse(localStorage.getItem("hg_presets") || "[]"); } catch (e) { PRESETS = []; }
 function savePresets() { try { localStorage.setItem("hg_presets", JSON.stringify(PRESETS)); } catch (e) { toast("Couldn't save on this phone", 3000); } }
 async function keepMedia(m, on) {   // a file a saved cut needs is never deleted with a project
-  m.keep = on; const r = await idbOp("media", "readonly", st => st.get(m.id)); if (r) { r.keep = on; await idbOp("media", "readwrite", st => st.put(r)); }
+  m.keep = on; const r = await idbOp("media", "readonly", st => st.get(m.id)); if (r) { r.keep = on; await idbOp("media", "readwrite", st => st.put(r)); } mirrorMeta(m);
 }
 async function saveSelToLibrary() {
   const c = P.clips.find(x => x.id === sel && (x.kind === "video" || isGif(MEDIA[x.media]))), a = P.audio.find(x => x.id === sel), it = c || a; if (!it) return;
@@ -3272,7 +3314,7 @@ async function purgeMedia(ids) {   // remove files from the phone for good
     try { URL.revokeObjectURL(m.url); if (m.thumbUrl) URL.revokeObjectURL(m.thumbUrl); } catch (e) {}
     if (els[id]) { try { els[id].removeAttribute("src"); els[id].load && els[id].load(); } catch (e) {} delete els[id]; }
     delete MEDIA[id]; delete AB[id]; delete PEAKS[id];
-    await idbOp("media", "readwrite", st => st.delete(id)); }
+    await idbOp("media", "readwrite", st => st.delete(id)); unmirrorMedia(id); } noteCounts();
 }
 async function deleteMedia(m, quiet) {
   const inTimeline = P.clips.some(c => c.media === m.id) || P.audio.some(a => a.media === m.id) || P.bg.media === m.id;
@@ -3425,7 +3467,8 @@ $("mBgZoom").oninput = e => P.bg.zoom = parseFloat(e.target.value);
 $("mBgStart").oninput = e => { P.bg.start = Math.max(0, parseFloat(e.target.value) || 0); sync(); };
 $("mBgRand").onclick = () => { const m = MEDIA[P.bg.media]; if (!m) return; snap(); P.bg.start = Math.round(Math.random() * Math.max(0, m.duration - DUR - 1)); $("mBgStart").value = P.bg.start; sync(); };
 async function saveProject(quiet) { P.name = $("pname").value.trim() || P.name || ("Video " + new Date().toLocaleString()); P.script = $("script").value; $("pname").value = P.name;
-  P.saved = Date.now(); const ok = await idbOp("projects", "readwrite", st => st.put(JSON.parse(JSON.stringify(P)))); if (!quiet) toast(ok ? "Saved" : "Couldn't save on this phone"); listProjects(); }
+  P.saved = Date.now(); const copy = JSON.parse(JSON.stringify(P)); const ok = await idbOp("projects", "readwrite", st => st.put(copy)); mirrorProject(copy);
+  if (!quiet) toast(ok ? "Saved" : "Saved a safety copy — the main storage didn't respond"); listProjects(); }
 async function listProjects() {
   const all = (await allProjects()).sort((x, y) => (y.saved || 0) - (x.saved || 0)), box = $("projList"); box.innerHTML = "";
   if (!all.length) box.innerHTML = `<div class="small">No saved videos yet — give this one a name and tap Save.</div>`;
@@ -3482,14 +3525,14 @@ async function deleteProject(p) {
   const own = [...usedIds(p)].filter(id => !others.has(id) && id !== keepBg && MEDIA[id] && !MEDIA[id].isBg && !MEDIA[id].lib && !MEDIA[id].keep);
   let mb = 0; own.forEach(id => mb += (MEDIA[id].blob && MEDIA[id].blob.size || 0) / 1048576);
   if (!(await ask(`Delete "${p.name}" and its ${own.length} imported file${own.length === 1 ? "" : "s"} (${Math.round(mb)} MB)? Files other videos use are kept.`))) return;
-  await idbOp("projects", "readwrite", st => st.delete(p.name));
+  await idbOp("projects", "readwrite", st => st.delete(p.name)); unmirrorProject(p.name);
   if (p.name === P.name) { unloadMedia(); const bg = P.bg; P = newProject(); P.bg = { ...bg, zoom: 1, panX: 0, panY: 0 }; undo = []; redo = []; sel = null; t = 0; }
   await purgeMedia(own); refreshAll(); renderLib(); listProjects(); toast("Deleted " + p.name);
 }
 $("mSave").onclick = () => saveProject();
 $("mNew").onclick = async () => { if (P.name) await saveProject(true); unloadMedia(); const bg = P.bg; P = newProject(); P.bg = { ...bg, zoom: 1, panX: 0, panY: 0 };
   undo = []; redo = []; sel = null; t = 0; refreshAll(); renderLib(); listProjects(); openSheet(null); toast("New video started"); };
-setInterval(() => { if (P.name && !exporting) saveProject(true); }, 30000);
+setInterval(() => { if (!exporting && (P.name || P.clips.length || P.audio.length)) saveProject(true); }, 15000);
 
 // ============================================================ export
 function encoderPlan() {
@@ -3535,6 +3578,7 @@ $("xGo").onclick = async () => {
   if (MEDIA[P.bg.media] && !showBg) { bgEl.src = MEDIA[P.bg.media].url; await ensureLoaded(bgEl); }
   const [W, H] = $("xRes").value.split("x").map(Number), fps = +$("xFps").value, dur = DUR;
   const pl = encoderPlan(); if (!pl.wc && !pl.mr) return;
+  await saveProject(true); try { localStorage.setItem("hg_exp", JSON.stringify({ name: P.name, at: Date.now() })); } catch (e) {}   // saved before the heavy part
   exporting = true; stopReq = false; pause(); $("xGo").disabled = true; $("xStop").style.display = ""; $("xResult").innerHTML = ""; $("xProg").style.width = "0";
   const st = m => $("xStatus").textContent = m;
   try {
@@ -3559,7 +3603,7 @@ $("xGo").onclick = async () => {
     if (missing.size) st("Done, but these clips couldn't be drawn: " + [...missing.values()].map(m => `${m.name} (at ${fmt(m.at)})`).join(", ") + " — send Claude this message");
     else st("Done ✓ — tap Save video");
   } catch (e) { console.error(e); st("Error: " + (e.message || e)); }
-  finally { exporting = false; $("xGo").disabled = false; $("xStop").style.display = "none"; loadBgEl(); }
+  finally { try { localStorage.removeItem("hg_exp"); } catch (e) {} exporting = false; $("xGo").disabled = false; $("xStop").style.display = "none"; loadBgEl(); }
 };
 async function saveOut() { if (lastOut) await saveBlob(lastOut.name, lastOut.blob); }
 async function saveBlob(name, blob) {
@@ -3601,10 +3645,10 @@ async function restoreBackup(f) {
     const blob = f.slice(off, off + bs, bt); off += bs; const thumb = ts ? f.slice(off, off + ts, tt) : null; off += ts;
     st(`Restoring files… ${i + 1} / ${H.media.length}`);
     if (MEDIA[rest.id] || (await idbOp("media", "readonly", x => x.count(rest.id))) > 0) { had++; continue; }
-    const ok = await idbOp("media", "readwrite", x => x.put({ ...rest, blob, thumb })); if (ok) added++; else failed++; }
+    const ok = await idbOp("media", "readwrite", x => x.put({ ...rest, blob, thumb })); if (ok) { added++; if (!rest.isBg) mirrorMedia({ ...rest, blob }); } else failed++; }
   let pAdd = 0; for (const p of H.projects) { const cur = (await idbOp("projects", "readonly", x => x.count(p.name))) > 0 ? await idbOp("projects", "readonly", x => x.get(p.name)) : null;
     if (cur && JSON.stringify(cur) === JSON.stringify(p)) continue; const q = { ...p }; if (cur) q.name = p.name + " (restored)";
-    if (await idbOp("projects", "readwrite", x => x.put(q))) pAdd++; }
+    if (await idbOp("projects", "readwrite", x => x.put(q))) { pAdd++; mirrorProject(q); } }
   try { const ls = H.ls || {}; if (ls.hg_presets) { const have = new Set(PRESETS.map(x => x.id)); for (const x of JSON.parse(ls.hg_presets)) if (!have.has(x.id)) PRESETS.push(x); savePresets(); }
     if (ls.hg_bg && !localStorage.getItem("hg_bg")) localStorage.setItem("hg_bg", ls.hg_bg); if (ls.hg_showbg && localStorage.getItem("hg_showbg") === null) localStorage.setItem("hg_showbg", ls.hg_showbg); } catch (er) {}
   await loadLibrary();
@@ -3930,7 +3974,11 @@ window.addEventListener("resize", renderTL);
 (async () => {
   DB = await idbRetry(); await loadLibrary(); fillBackupInfo();
   try { if (navigator.storage && navigator.storage.persist && !(await navigator.storage.persisted())) await navigator.storage.persist(); } catch (e) {}
-  setTimeout(checkMissing, 1500);
+  let rec = { files: 0, vids: 0 }; try { rec = await recoverFromCopies(); } catch (e) {}
+  let crashed = null; try { crashed = JSON.parse(localStorage.getItem("hg_exp") || "null"); localStorage.removeItem("hg_exp"); } catch (e) {}
+  if (rec.files || rec.vids) setTimeout(() => ask(`Chrome lost the app's main storage${crashed ? " when the phone closed the app during an export" : ""}, but the safety copies worked:\n\n✓ ${rec.vids} video${rec.vids === 1 ? "" : "s"} and ${rec.files} file${rec.files === 1 ? "" : "s"} recovered.\n\nThe background video isn't copied (it's too big) — choose it again in ☰ More if it's missing.`, "OK"), 600);
+  else if (crashed) setTimeout(() => toast(`Your last export was interrupted — "${crashed.name}" was saved just before it started`, 5000), 800);
+  setTimeout(() => { checkMissing(); mirrorAllOnce(); noteCounts(); }, 1500);
   try { const id = localStorage.getItem("hg_bg"); if (id && MEDIA[id]) { setBg(MEDIA[id]); P.bg.start = Math.round(Math.random() * Math.max(0, MEDIA[id].duration - 40)); } } catch (e) {}
   refreshAll(); renderLib(); listProjects(); requestAnimationFrame(tick);
   if (!P.bg.media) setTimeout(() => toast("Start: ☰ More → choose your background video and add your voice", 5000), 600);
