@@ -3196,7 +3196,7 @@ async function renamePreset(p) { const v = await askText("New name for this save
 async function renameItem(it) { const v = await askText("New name for this clip on the timeline:", it.name); if (!v) return; snap(); it.name = v; renderTL(); fillEdit(); }
 async function allProjects() { return (await idbOp("projects", "readonly", st => st.getAll())) || []; }
 // ============================================================ storage log: what each storage place holds, every time the app opens / closes
-const APPVER = "0b54e6bdca";
+const APPVER = "b57a958949";
 function logRead() { try { return JSON.parse(localStorage.getItem("hg_log") || "[]"); } catch (e) { return []; } }
 function logAdd(entry) { const L = logRead(); const d = new Date(), z = n => String(n).padStart(2, "0");
   L.push({ t: `${z(d.getMonth() + 1)}-${z(d.getDate())} ${z(d.getHours())}:${z(d.getMinutes())}:${z(d.getSeconds())}`, v: APPVER, ...entry }); while (L.length > 40) L.shift();
@@ -3803,14 +3803,19 @@ async function exportWebCodecs(W, H, fps, dur, mix, st, aCodec, mode = "fast") {
       }
       if (failed.length) st("Couldn't read: " + failed.join(", ") + " — using the slower way for those");
       // 2) background: the only decoder running during the main pass
-      const bgS = MEDIA[P.bg.media] ? await openSource(MEDIA[P.bg.media]) : null;
+      let bgS = MEDIA[P.bg.media] ? await openSource(MEDIA[P.bg.media]) : null, bgFails = 0;
       if (MEDIA[P.bg.media] && !bgS) st("Background isn't an MP4 the chip can read — using the slower way for it");
       const bmpCache = {};
       try {
         for (let i = 0; i < frames; i++) {
           if (stopReq) { ve.close(); ae.close(); return {}; }
           const time = i / fps, ov = { bg: null, clips: {} };
-          if (bgS) ov.bg = await bgS.frameAt(P.bg.start + time); else if (P.bg.media) { await seekTo(bgEl, P.bg.start + time); }
+          if (bgS) { try { ov.bg = await bgS.frameAt(P.bg.start + time); }
+            catch (e) {   // the phone's video chip dropped the background: reopen it and carry on from here; if it keeps failing, use the slower way for the rest
+              console.warn("background decoder", e); try { bgS.close(); } catch (e2) {} bgS = null; bgFails++;
+              if (bgFails <= 3) { await sleep(300); bgS = await openSource(MEDIA[P.bg.media]); if (bgS) { try { ov.bg = await bgS.frameAt(P.bg.start + time); } catch (e3) { try { bgS.close(); } catch (e4) {} bgS = null; } } }
+              if (!bgS) { st("The video chip stopped reading the background — finishing it the slower way…"); await ensureLoaded(bgEl); await seekTo(bgEl, P.bg.start + time); } } }
+          else if (P.bg.media) { await seekTo(bgEl, P.bg.start + time); }
           for (const c of P.clips) {
             if (c.kind !== "video" || time < c.start || time >= c.end) {
               if (bmpCache[c.id] && time >= c.end) { bmpCache[c.id].bmp.close(); delete bmpCache[c.id]; } continue; }
