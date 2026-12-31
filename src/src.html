@@ -229,6 +229,9 @@ video.result { width:100%; max-height:40vh; background:#000; border-radius:8px; 
   <div class="row"><input id="pname" placeholder="Project name" style="flex:1"><button id="mSave">Save</button></div>
   <div class="row"><button id="mNew">+ New video</button><span class="small" id="storeInfo"></span></div>
   <div class="small" id="storeBreak" style="line-height:1.6"></div>
+  <details id="logBox" style="margin-top:8px"><summary class="small">📋 Storage log (for Claude, if files ever disappear)</summary>
+    <pre id="logText" style="white-space:pre-wrap;font-size:10px;line-height:1.45;max-height:40vh;overflow:auto;background:var(--panel2);padding:8px;border-radius:8px"></pre>
+    <div class="row"><button id="logCopy">Copy log</button></div></details>
   <div class="row" id="cleanRow" style="display:none"><button id="mClean" style="color:var(--warn)"></button></div>
   <h4>Backup</h4>
   <div class="small">Put all your videos, imported files, ★ Library and saved clips into one backup file — use it to move everything into the HistGist app or to another phone. Restoring never deletes anything.</div>
@@ -3186,7 +3189,36 @@ async function renameMedia(m) {
 async function renamePreset(p) { const v = await askText("New name for this saved clip:", p.name); if (!v) return; p.name = v; savePresets(); renderFav(); toast("Renamed"); }
 async function renameItem(it) { const v = await askText("New name for this clip on the timeline:", it.name); if (!v) return; snap(); it.name = v; renderTL(); fillEdit(); }
 async function allProjects() { return (await idbOp("projects", "readonly", st => st.getAll())) || []; }
+// ============================================================ storage log: what each storage place holds, every time the app opens / closes
+const APPVER = "__APPVER__";
+function logRead() { try { return JSON.parse(localStorage.getItem("hg_log") || "[]"); } catch (e) { return []; } }
+function logAdd(entry) { const L = logRead(); const d = new Date(), z = n => String(n).padStart(2, "0");
+  L.push({ t: `${z(d.getMonth() + 1)}-${z(d.getDate())} ${z(d.getHours())}:${z(d.getMinutes())}:${z(d.getSeconds())}`, v: APPVER, ...entry }); while (L.length > 40) L.shift();
+  try { localStorage.setItem("hg_log", JSON.stringify(L)); } catch (e) {}
+  mirQ = mirQ.then(async () => { try { const root = await navigator.storage.getDirectory(); const fh = await root.getFileHandle("log.json", { create: true });
+    if (fh.createWritable) { const w = await fh.createWritable(); await w.write(JSON.stringify(L)); await w.close(); } } catch (e) {} }).catch(() => {}); }
+async function storageSnapshot() {
+  const o = { db: DB ? "ok" : "FAILED" + (lastIdbErr ? " " + lastIdbErr : ""), files: null, videos: null, copies: null, copiedVideos: null, ls: null, presets: PRESETS.length, prot: null, mb: null };
+  o.files = await idbOp("media", "readonly", st => st.count()); o.videos = await idbOp("projects", "readonly", st => st.count());
+  try { const d = await mirDirs(); if (d) { let n = 0, k = 0; for await (const x of d.media.keys()) if (x.endsWith(".json")) n++; for await (const x of d.proj.keys()) k++; o.copies = n; o.copiedVideos = k; } } catch (e) {}
+  try { o.ls = Object.keys(JSON.parse(localStorage.getItem("hg_pj") || "{}")).length; } catch (e) {}
+  try { o.prot = await navigator.storage.persisted(); const e = await navigator.storage.estimate(); o.mb = Math.round(e.usage / 1048576); } catch (e) {}
+  return o;
+}
+const fmtSnap = (e) => `${e.t} [${e.ev}] db:${e.db} files:${e.files} videos:${e.videos} | copies:${e.copies}/${e.copiedVideos} textcopy:${e.ls} | savedclips:${e.presets} protected:${e.prot} used:${e.mb}MB` + (e.note ? " | " + e.note : "") + ` (v${e.v})`;
+function showLog() { const L = logRead(); $("logText").textContent = L.slice().reverse().map(e => e.ev === "deleted" ? `${e.t} [deleted] ${e.n} file(s) by you (v${e.v})`
+  : e.ev === "close" ? `${e.t} [close] db:${e.db} files:${e.files} savedclips:${e.presets} (v${e.v})` : fmtSnap(e)).join("\n") || "(empty)"; }
+$("logCopy").onclick = async () => { showLog(); try { await navigator.clipboard.writeText($("logText").textContent); toast("Log copied — paste it to Claude"); } catch (e) { toast("Long-press the log text to copy it"); } };
+async function logOpen(note) {
+  const prev = logRead().filter(e => e.ev !== "deleted").slice(-1)[0], snap = await storageSnapshot();
+  logAdd({ ev: "open", ...snap, note });
+  const before = prev ? (prev.files || 0) : 0, now = snap.files || 0, delSince = logRead().filter(e => e.ev === "deleted" && prev && e.t > prev.t).reduce((t, e) => t + e.n, 0);
+  if (prev && before - delSince - now >= 2) setTimeout(() => ask(`⚠ Files disappeared since the app was last open: ${before} → ${now} files${prev.videos ? `, ${prev.videos} → ${snap.videos} videos` : ""}, and you didn't delete them.\n\nPlease send Claude a screenshot of ☰ More → 📋 Storage log, so the real cause can be fixed.`, "Show log").then(y => { if (y) { listProjects(); showLog(); $("logBox").open = true; openSheet("shMenu"); } }), 2500);
+}
+document.addEventListener("visibilitychange", () => { if (document.hidden) logAdd({ ev: "close", db: DB ? "ok" : "FAILED", files: Object.keys(MEDIA).length, videos: null, copies: null, ls: null, presets: PRESETS.length }); });
+
 async function purgeMedia(ids) {   // remove files from the phone for good
+  if (ids && ids.length) logAdd({ ev: "deleted", n: ids.length });
   for (const id of ids) { const m = MEDIA[id]; if (!m) continue;
     try { URL.revokeObjectURL(m.url); if (m.thumbUrl) URL.revokeObjectURL(m.thumbUrl); } catch (e) {}
     if (els[id]) { try { els[id].removeAttribute("src"); els[id].load && els[id].load(); } catch (e) {} delete els[id]; }
@@ -3838,7 +3870,7 @@ $("bPlay").onclick = () => playing ? pause() : play();
 $("bUndo").onclick = doUndo; $("bRedo").onclick = doRedo;
 $("bLib").onclick = () => { renderLib(); openSheet("shLib"); };
 $("bFav").onclick = () => { renderFav(); openSheet("shFav"); };
-$("bMenu").onclick = () => { listProjects(); fillBackupInfo(); openSheet("shMenu"); };
+$("bMenu").onclick = () => { listProjects(); fillBackupInfo(); showLog(); openSheet("shMenu"); };
 $("bEdit").onclick = () => selW ? openWord() : openEdit(); $("bSplit").onclick = splitSel; $("bDel").onclick = () => selW ? deleteWord() : deleteSel();
 // zoom slider: left = whole video fits, right = very close (frame level)
 const ppsOf = v => 10 * Math.pow(50, v / 100), vOf = x => Math.round(100 * Math.log(x / 10) / Math.log(50));
@@ -3855,6 +3887,7 @@ window.addEventListener("resize", renderTL);
   if (rec.files || rec.vids) setTimeout(() => ask(`Chrome lost the app's main storage${crashed ? " when the phone closed the app during an export" : ""}, but the safety copies worked:\n\n✓ ${rec.vids} video${rec.vids === 1 ? "" : "s"} and ${rec.files} file${rec.files === 1 ? "" : "s"} recovered.\n\nThe background video isn't copied (it's too big) — choose it again in ☰ More if it's missing.`, "OK"), 600);
   else if (crashed) setTimeout(() => toast(`Your last export was interrupted — "${crashed.name}" was saved just before it started`, 5000), 800);
   setTimeout(() => { checkMissing(); mirrorAllOnce(); noteCounts(); }, 1500);
+  logOpen((rec.files || rec.vids ? `recovered ${rec.vids} videos + ${rec.files} files from copies` : "") + (crashed ? " export was interrupted" : "")).catch(() => {});
   try { const id = localStorage.getItem("hg_bg"); if (id && MEDIA[id]) { setBg(MEDIA[id]); P.bg.start = Math.round(Math.random() * Math.max(0, MEDIA[id].duration - 40)); } } catch (e) {}
   refreshAll(); renderLib(); listProjects(); requestAnimationFrame(tick);
   if (!P.bg.media) setTimeout(() => toast("Start: ☰ More → choose your background video and add your voice", 5000), 600);

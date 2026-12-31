@@ -22,6 +22,6 @@ if ("serviceWorker" in navigator) navigator.serviceWorker.register("sw.js").then
 """
 a = s.replace("<title>HistGist Mobile Editor</title>", "<title>HistGist Editor</title>\n" + head, 1).replace("</body>", reg + "</body>", 1)
 assert a.count('rel="manifest"') == 1 and a.count("sw.js") == 1
-open(os.path.join(root, "index.html"), "w").write(a)
+open(os.path.join(root, "index.html"), "w").write(a.replace("__APPVER__", ver))
 open(os.path.join(root, "sw.js"), "w").write(open(os.path.join(here, "sw.template.js")).read().replace("__VER__", ver))
 print("built version", ver)
