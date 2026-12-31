@@ -25,8 +25,6 @@ textarea { width:100%; height:110px; user-select:text; -webkit-user-select:text;
 .rail { display:flex; flex-direction:column; align-items:center; justify-content:center; gap:12px; }
 .rail button { width:46px; height:46px; padding:0; border-radius:14px; font-size:20px; line-height:1; }
 .rail button.primary { font-size:19px; }
-#bRender.busy { animation: rpulse 1.2s ease-in-out infinite; } #bRender.done { color:#7dffb0; border-color:#7dffb0; }
-@keyframes rpulse { 50% { opacity:.45; } } #renderSt { text-align:center; min-height:14px; font-size:11px; }
 #saveLib { position:absolute; left:50%; bottom:14px; transform:translateX(-50%); z-index:5; display:none; padding:9px 16px; border-radius:22px;
            background:#2a2440; border:1px solid var(--acc); color:#fff; font-weight:600; box-shadow:0 4px 14px #0009; white-space:nowrap; }
 .tile .cut { font-size:9.5px; color:var(--acc); padding:0 5px 3px; }
@@ -89,7 +87,7 @@ textarea { width:100%; height:110px; user-select:text; -webkit-user-select:text;
 .proj.cur b { color:var(--acc); }
 #ask { position:fixed; inset:0; background:#000a; display:none; align-items:center; justify-content:center; z-index:80; padding:20px; }
 #ask.on { display:flex; } #ask > div { background:var(--panel); border:1px solid var(--line); border-radius:12px; padding:16px; max-width:360px; width:100%; }
-#ask p { margin:0 0 14px; line-height:1.45; white-space:pre-line; max-height:55vh; overflow:auto; } #ask .r { display:flex; gap:8px; justify-content:flex-end; }
+#ask p { margin:0 0 14px; line-height:1.45; } #ask .r { display:flex; gap:8px; justify-content:flex-end; }
 #askIn { width:100%; box-sizing:border-box; margin:0 0 14px; display:none; }
 .kd { position:absolute; bottom:4px; width:8px; height:8px; margin-left:-4px; background:#ffd84a; transform:rotate(45deg); z-index:3; pointer-events:none; box-shadow:0 0 0 1px #0008; }
 #kStrip { position:relative; height:30px; background:var(--panel2); border:1px solid var(--line); border-radius:8px; margin:4px 0 6px; touch-action:none; }
@@ -109,8 +107,6 @@ video.result { width:100%; max-height:40vh; background:#000; border-radius:8px; 
     <button id="bUndo" title="Undo">↶</button>
     <button id="bRedo" title="Redo">↷</button>
     <button id="bEdit" title="Edit selected clip" style="display:none">✎</button>
-    <button id="bRender" title="Render all clips for a smooth preview">⚡</button>
-    <span id="renderSt" class="small"></span>
   </div>
   <canvas id="view" width="540" height="960"></canvas>
   <button id="saveLib">★ Save to library</button>
@@ -148,8 +144,8 @@ video.result { width:100%; max-height:40vh; background:#000; border-radius:8px; 
     <div class="row"><label>Move X</label><input type="range" id="cPanX" min="-1" max="1" step="0.005" style="flex:1"></div>
     <div class="row"><label>Move Y</label><input type="range" id="cPanY" min="-1" max="1" step="0.005" style="flex:1"></div>
     <div class="row" id="cSrcRow"><label>Clip from</label><input type="number" id="cSrc" step="0.1" inputmode="decimal"><span class="small">sec into the video</span></div>
-    <div class="row" id="cSpdRow"><label>Speed</label><button data-sp="0.5">0.5×</button><button data-sp="1">1×</button><button data-sp="1.5">1.5×</button><button data-sp="2">2×</button><button data-sp="4">4×</button><button data-sp="8">8×</button>
-      <input type="number" id="cSpd" step="0.05" min="0.25" max="15" style="width:62px" inputmode="decimal"><span class="small">×</span></div>
+    <div class="row" id="cSpdRow"><label>Speed</label><button data-sp="0.5">0.5×</button><button data-sp="1">1×</button><button data-sp="1.5">1.5×</button><button data-sp="2">2×</button>
+      <input type="number" id="cSpd" step="0.05" min="0.25" max="4" style="width:62px" inputmode="decimal"><span class="small">×</span></div>
     <div class="row" id="cPartRow"><button id="cPart" class="primary">✂ Choose part of the video</button></div>
     <div id="cKeys">
       <div class="row"><label>Key points</label><button id="kAdd">◆ Add here</button><button id="kDel">Remove</button><button id="kPrev">◀</button><button id="kNext">▶</button></div>
@@ -214,7 +210,7 @@ video.result { width:100%; max-height:40vh; background:#000; border-radius:8px; 
   <div class="small" style="margin:0 10px">Drag the yellow handles to change start/end · drag inside the box to slide the whole part · tap to look around</div>
   <div class="row"><button id="trPlay">▶ Play part</button><button id="trIn">⇤ Start here</button><button id="trOut">End here ⇥</button></div>
   <div class="row"><button id="trBack">◀ 1 frame</button><button id="trFwd">1 frame ▶</button><span class="small" id="trWhich">moves the start</span></div>
-  <div class="row" id="trSpdRow"><label>Speed</label><button data-tsp="0.5">0.5×</button><button data-tsp="1">1×</button><button data-tsp="1.5">1.5×</button><button data-tsp="2">2×</button><button data-tsp="4">4×</button><button data-tsp="8">8×</button><button data-tsp="15">15×</button></div>
+  <div class="row" id="trSpdRow"><label>Speed</label><button data-tsp="0.5">0.5×</button><button data-tsp="1">1×</button><button data-tsp="1.5">1.5×</button><button data-tsp="2">2×</button></div>
   <div class="row"><button id="trOk" class="primary" style="flex:1;padding:11px">Add this part</button></div>
 </div>
 <!-- saved library -->
@@ -2516,10 +2512,8 @@ function render(ctx, W, H, time, preview) {
   const bsrc = OV && OV.bg, br = P.bg.media ? bgRect(W, H, bsrc) : null;
   if (br && (bsrc || (bgEl.readyState >= 2 && bgEl.getAttribute("src")))) ctx.drawImage(bsrc || bgEl, br[0], br[1], br[2], br[3]);
   const [rx, ry, rw, rh] = region(W, H);
-  for (const c of P.clips) { if (preview && !OV && time < c.start && time > c.start - 1.2) prevWarm(c); if (time < c.start || time >= c.end) continue; const ov = OV && OV.clips[c.id];
-    const pc = !ov && preview && c.kind === "video" && prevCached(c), pr = pc ? prevFrame(c, time) : null; if (pc && !pr) continue;
-    if (!ov && !pr && preview && renderHold && c.kind === "video") continue;
-    const gif = !ov && !pr && c.kind === "image" && GIFS[c.media], e = ov || pr || (gif ? gifFrame(gif, srcT(c, time)) : el(c)); if (!ov && !pr && !gif && !ready(e)) continue;
+  for (const c of P.clips) { if (time < c.start || time >= c.end) continue; const ov = OV && OV.clips[c.id];
+    const gif = !ov && c.kind === "image" && GIFS[c.media], e = ov || (gif ? gifFrame(gif, srcT(c, time)) : el(c)); if (!ov && !gif && !ready(e)) continue;
     const [x, y, w, h] = clipRect(c, W, H, time); ctx.save(); ctx.beginPath(); ctx.rect(rx, ry, rw, rh); ctx.clip(); ctx.drawImage(e, x, y, w, h); ctx.restore();
     if (preview && c.id === sel) { ctx.save(); ctx.setLineDash([6, 4]); ctx.strokeStyle = "#8b6cff"; ctx.lineWidth = 2; ctx.strokeRect(x, y, w, h); ctx.restore(); } }
   if (preview && $("mGuides").checked && P.layout) { ctx.save(); ctx.setLineDash([5, 5]); ctx.strokeStyle = "rgba(255,255,255,.5)"; ctx.lineWidth = 1.5;
@@ -2537,123 +2531,6 @@ function drawWord(ctx, W, H, raw, typed) {
   ctx.strokeStyle = ctx.fillStyle = "rgba(0,0,0,.55)"; ctx.strokeText(text, x + sh, y + sh); ctx.fillText(text, x + sh, y + sh);
   ctx.strokeStyle = "#000"; ctx.strokeText(text, x, y); ctx.fillStyle = "#fff"; ctx.fillText(text, x, y);
 }
-
-// ============================================================ ⚡ render clips — smooth editing preview (never used by export)
-// Each video clip is decoded once, in the background, into small preview pictures. While you edit, the preview shows those
-// instead of the <video>, so clips don't flash black. Any change to a clip's part or speed just makes it show the normal way until rendered again.
-const PREVC = {};        // clip id -> { sig, fps, idx, blobs }
-const PBMP = new Map();  // "clip:picture" -> decoded picture (only a few near the playhead are kept)
-const PREV_FPS = 30;
-let renderJob = null;
-const prevSig = c => [c.media, (c.srcOffset || 0).toFixed(3), spd(c), (c.end - c.start).toFixed(3)].join("|");
-function prevCached(c) { const r = PREVC[c.id]; return r && r.sig === prevSig(c) ? r : null; }
-function prevFrame(c, time) {
-  const r = prevCached(c); if (!r) return null;
-  const j = clamp(Math.floor((time - c.start) * r.fps + 1e-6), 0, r.idx.length - 1); let bi = r.idx[j];
-  for (let k = j; bi < 0 && k >= 0; k--) bi = r.idx[k]; if (bi < 0) return null;
-  for (let a = 0; a < 12; a++) { const q = r.idx[Math.min(r.idx.length - 1, j + a * 2)]; if (q >= 0) wantPic(c.id, r, q); }   // decode what's coming next
-  for (let q = bi; q >= Math.max(0, bi - 30); q--) { const b = PBMP.get(c.id + ":" + q); if (b) return b; }   // newest picture that's ready
-  for (let q = bi + 1; q <= bi + 30; q++) { const b = PBMP.get(c.id + ":" + q); if (b) return b; }          // just jumped here: the nearest one
-  return null;
-}
-function prevWarm(c) { const r = c.kind === "video" && prevCached(c); if (r) for (let j = 0; j < Math.min(r.idx.length, 8); j++) if (r.idx[j] >= 0) wantPic(c.id, r, r.idx[j]); }
-const pending = new Set();
-function wantPic(id, r, q) { const key = id + ":" + q; if (PBMP.has(key) || pending.has(key) || !r.blobs[q]) return; pending.add(key);
-  createImageBitmap(r.blobs[q]).then(b => { pending.delete(key); if (exporting || PREVC[id] !== r) { b.close(); return; } PBMP.set(key, b);
-    if (PBMP.size > 90) { const k0 = PBMP.keys().next().value; PBMP.get(k0).close(); PBMP.delete(k0); } }).catch(() => pending.delete(key)); }
-function dropPics(id) { for (const k of [...PBMP.keys()]) if (id === undefined || k.startsWith(id + ":")) { PBMP.get(k).close(); PBMP.delete(k); } }
-function renderState() {
-  const vids = P.clips.filter(c => c.kind === "video" && MEDIA[c.media]), done = vids.filter(prevCached).length, b = $("bRender");
-  b.classList.toggle("busy", !!renderJob); b.classList.toggle("done", !renderJob && vids.length > 0 && done === vids.length);
-  $("renderSt").textContent = renderJob ? `${renderJob.i}/${renderJob.n}` : vids.length && done < vids.length && done > 0 ? `${done}/${vids.length}` : "";
-}
-async function renderAllClips() {
-  if (renderJob) { renderJob.stop = true; toast("Stopping after this clip…"); return; }
-  if (exporting) return;
-  const todo = P.clips.filter(c => c.kind === "video" && MEDIA[c.media] && !prevCached(c));
-  if (!todo.length) { toast(P.clips.some(c => c.kind === "video") ? "All video clips are already rendered ✓" : "No video clips to render"); return; }
-  const job = renderJob = { stop: false, i: 0, n: todo.length, done: null }; renderState();
-  toast(`Rendering ${todo.length} clip${todo.length === 1 ? "" : "s"} in the background — keep editing`, 3500);
-  let ok = 0, bad = 0; const fails = [];
-  job.done = (async () => {
-    for (const c of todo) {
-      if (job.stop || exporting) break; job.i++; renderState();
-      if (!P.clips.includes(c) || prevCached(c)) continue;
-      const sig = prevSig(c), snapC = { ...c }; let r = null, err = "";
-      // try 1: free players we don't need · try 2: no clip players at all · try 3: also pause the background video
-      for (let attempt = 0; attempt < 3 && !r && !job.stop && !exporting; attempt++) {
-        renderHold = attempt; freeVideoPlayers(attempt > 0);
-        if (attempt === 2 && bgEl.getAttribute("src")) { bgEl.pause(); bgEl.removeAttribute("src"); bgEl.load(); }
-        if (attempt) await sleep(800 * attempt);
-        try { r = isMp4(MEDIA[c.media]) ? await precacheClip(snapC, view.width, view.height, PREV_FPS, snapC.end) : await renderViaPlayer(snapC, view.width, view.height, PREV_FPS, job);
-          if (!r && isMp4(MEDIA[c.media]) && attempt === 2) r = await renderViaPlayer(snapC, view.width, view.height, PREV_FPS, job);   // last resort for MP4s too
-          if (!r) err = isMp4(MEDIA[c.media]) ? "no-open" : "the video player couldn't play it"; } catch (e) { console.warn("render clip", e); err = (e && (e.message || e.name)) || String(e); r = null; }
-      }
-      if (renderHold === 2) loadBgEl(); renderHold = 0;
-      if (r) { dropPics(c.id); PREVC[c.id] = { sig, fps: PREV_FPS, idx: r.idx, blobs: r.blobs }; ok++; }
-      else { bad++; fails.push({ name: c.name || (MEDIA[c.media] && MEDIA[c.media].name) || "clip", why: err === "no-open" ? await whyNoOpen(MEDIA[c.media]) : "decoding stopped: " + err }); }
-      freeVideoPlayers(false); await sleep(30);
-    }
-  })();
-  await job.done; renderJob = null; renderState();
-  for (const id in PREVC) if (!P.clips.find(c => c.id === id)) { dropPics(id); delete PREVC[id]; }   // forget deleted clips
-  if (job.stop || exporting) return;
-  if (!bad) { toast("⚡ Clips rendered — the preview won't flash now", 4000); return; }
-  const list = fails.slice(0, 6).map(f => `• ${f.name}: ${f.why}`).join("\n");
-  if (await ask(`⚡ Rendered ${ok} of ${ok + bad} clips. ${bad === 1 ? "This one" : "These"} didn't work (${bad === 1 ? "it plays" : "they play"} the normal way):\n\n${list}\n\nSend me a screenshot of this if it keeps happening.`, "Try again")) renderAllClips();
-}
-// WebM and other non-MP4 clips: let a hidden video player play the part once and keep each frame it shows
-const isMp4 = m => !!m && /mp4|quicktime|m4v/i.test((m.blob && m.blob.type) || "") || (!!m && /\.(mp4|m4v|mov)$/i.test(m.name || "") && !/webm/i.test((m.blob && m.blob.type) || ""));
-async function renderViaPlayer(c, W, H, fps, job) {
-  const m = MEDIA[c.media]; if (!m || !m.url) return null;
-  const v = document.createElement("video"); v.muted = true; v.playsInline = true; v.setAttribute("playsinline", ""); v.preload = "auto";
-  v.style.cssText = "position:fixed;left:0;top:0;width:4px;height:4px;opacity:0.01;pointer-events:none;z-index:-1";
-  document.body.appendChild(v); v.src = m.url;
-  try {
-    await ensureLoaded(v); if (v.readyState < 2 || !v.videoWidth) return null;
-    const k = spd(c), len = c.end - c.start, n = Math.max(1, Math.ceil(len * fps)), from = c.srcOffset || 0, to = from + len * k;
-    const [, , dw, dh] = clipRect({ ...c, w: v.videoWidth, h: v.videoHeight, zoom: Math.max(c.zoom, ...(c.keys || []).map(q => q.zoom)) }, W, H);
-    const sc = Math.min(1, Math.max(dw / v.videoWidth, dh / v.videoHeight, 0.25));
-    const cv = document.createElement("canvas"); cv.width = Math.max(2, Math.round(v.videoWidth * sc)); cv.height = Math.max(2, Math.round(v.videoHeight * sc));
-    const cx = cv.getContext("2d", { alpha: false }), idx = new Array(n).fill(-1), blobs = [], waits = [];
-    const grab = j => { cx.drawImage(v, 0, 0, cv.width, cv.height); const b = blobs.length; blobs.push(null); idx[j] = b;
-      waits.push(new Promise(r => cv.toBlob(x => { blobs[b] = x; r(); }, "image/jpeg", 0.9))); };
-    v.currentTime = from; await Promise.race([new Promise(r => v.addEventListener("seeked", r, { once: true })), sleep(4000)]);
-    grab(0);
-    await new Promise(resolve => {
-      let done = false; const finish = () => { if (done) return; done = true; v.pause(); resolve(); };
-      const limit = setTimeout(finish, (len * 1000) / Math.min(16, k) * 1.5 + 6000);
-      const onFrame = (now, meta) => { if (done) return; if (job.stop || exporting) { clearTimeout(limit); return finish(); }
-        const mt = meta && meta.mediaTime !== undefined ? meta.mediaTime : v.currentTime, j = Math.floor((mt - from) / k * fps + 1e-6);
-        if (j >= n || mt >= to - 1e-3) { clearTimeout(limit); return finish(); }
-        if (j >= 0 && idx[j] < 0) grab(j); v.requestVideoFrameCallback(onFrame); };
-      v.addEventListener("ended", () => { clearTimeout(limit); finish(); }, { once: true });
-      try { v.playbackRate = Math.min(16, k); } catch (e) {}
-      if (v.requestVideoFrameCallback) v.requestVideoFrameCallback(onFrame);
-      else { const poll = () => { if (done) return; onFrame(0, null); }; v.requestVideoFrameCallback = () => setTimeout(poll, 1000 / fps / 2); poll(); }
-      v.play().catch(() => { clearTimeout(limit); finish(); });
-    });
-    await Promise.all(waits);
-    let last = -1; for (let j = 0; j < n; j++) { if (idx[j] >= 0 && blobs[idx[j]]) last = idx[j]; else idx[j] = last; }   // fill gaps with the frame before
-    for (let j = n - 1, nxt = -1; j >= 0; j--) { if (idx[j] >= 0) nxt = idx[j]; else idx[j] = nxt; }
-    return blobs.some(Boolean) && idx[0] >= 0 ? { idx, blobs } : null;
-  } finally { try { v.pause(); v.removeAttribute("src"); v.load(); } catch (e) {} v.remove(); }
-}
-var renderHold = 0;   // while a render retries: 1 = don't load any clip players, 2 = background paused too
-async function whyNoOpen(m) {   // find out why the video's decoder couldn't start, to show the reason
-  if (!m || !m.blob) return "the file is missing";
-  const f = new FrameSource(m);
-  try { await f.open(); const v = f.tr.video; f.close(); return `decoder busy (${f.tr.codec.split(".")[0]} ${v.width}×${v.height}) — close other video apps`; }
-  catch (e) { if (f.counted) { f.counted = false; window.__openDec--; } return ((e && e.message) || String(e)).replace("this phone can't decode", "this phone's video chip can't read") + ` (${m.type || m.blob.type || "unknown type"}, ${Math.round((m.blob.size || 0) / 1048576)} MB)`; }
-}
-// each loaded <video> player holds one of the phone's few hardware decoders: let go of the ones not needed
-function freeVideoPlayers(all) {
-  const need = new Set(all ? [] : P.clips.filter(c => c.kind === "video" && !prevCached(c)).map(c => c.media));
-  for (const id of Object.keys(els)) { const e = els[id]; if (!(e instanceof HTMLVideoElement) || need.has(id)) continue;
-    try { e.pause(); e.removeAttribute("src"); e.load(); } catch (er) {} delete els[id]; }
-}
-async function stopPreviewRender() { if (renderJob) { renderJob.stop = true; await renderJob.done; } dropPics(); }
-$("bRender").onclick = renderAllClips;
 
 // ============================================================ playback
 let exporting = false;
@@ -2674,7 +2551,7 @@ function syncV(v, target, active) {
 function sync() {
   if (exporting) return;
   if (P.bg.media && showBg) syncV(bgEl, P.bg.start + t, true);
-  for (const c of P.clips) if (c.kind === "video" && !prevCached(c) && (!renderJob || (!renderHold && t >= c.start && t < c.end))) { const v = el(c); if (v && v.playbackRate !== spd(c)) { try { v.playbackRate = spd(c); } catch (e) {} } syncV(v, srcT(c, t), t >= c.start && t < c.end); }
+  for (const c of P.clips) if (c.kind === "video") { const v = el(c); if (v && v.playbackRate !== spd(c)) { try { v.playbackRate = spd(c); } catch (e) {} } syncV(v, srcT(c, t), t >= c.start && t < c.end); }
   for (const a of P.audio) { const e = auEl(a), on = t >= a.start && t < aEnd(a), g = gainAt(a, t), tg = a.srcIn + t - a.start;
     if (e._g) { e._g.gain.value = g; e.volume = 1; } else e.volume = clamp(g, 0, 1);
     if (on && playing) { if (e.paused) { e.currentTime = tg; e.play().catch(() => {}); } else if (Math.abs(e.currentTime - tg) > 0.15) e.currentTime = tg; }
@@ -2752,7 +2629,7 @@ function renderTL() {
       d.addEventListener("pointerdown", e => dragItem(e, a, e.target.classList.contains("l") ? "l" : e.target.classList.contains("r") ? "r" : "m"));
       lane.appendChild(d); }
     lv.appendChild(lane); }
-  $("bEdit").style.display = sel || selW ? "" : "none"; renderState();
+  $("bEdit").style.display = sel || selW ? "" : "none";
   { const c = P.clips.find(x => x.id === sel), a = P.audio.find(x => x.id === sel);
     $("saveLib").style.display = (c && (c.kind === "video" || isGif(MEDIA[c.media]))) || a ? "block" : "none"; }
 }
@@ -2825,7 +2702,7 @@ document.querySelectorAll("#edSound [data-v]").forEach(b => b.onclick = () => { 
 $("aTrack").onchange = e => { const a = selSound(); if (!a) return; snap(); a.track = e.target.value === "__new" ? addTrack().id : e.target.value; renderTL(); fillEdit(); };
 $("aJoin").onclick = () => { const a = selSound(); if (!a) return; snap(); const prev = P.audio.filter(o => o !== a && o.start < a.start).map(aEnd); a.start = prev.length ? Math.max(...prev) : 0; renderTL(); fillEdit(); };
 function setSpeed(c, v) {   // keep the same part of the video, the clip just gets shorter/longer on the timeline
-  v = clamp(Math.round(v * 100) / 100, 0.25, 15); const src = (c.end - c.start) * spd(c), k = spd(c) / v; c.speed = v; c.end = c.start + src / v;
+  v = clamp(Math.round(v * 100) / 100, 0.25, 4); const src = (c.end - c.start) * spd(c), k = spd(c) / v; c.speed = v; c.end = c.start + src / v;
   if (c.keys) c.keys.forEach(q => q.t *= k);
 }
 document.querySelectorAll("#cSpdRow [data-sp]").forEach(b => b.onclick = () => { const c = selClip(); if (!c) return; snap(); setSpeed(c, +b.dataset.sp); renderTL(); fillEdit(); });
@@ -3573,8 +3450,6 @@ $("bExp").onclick = () => { pause(); const pl = encoderPlan();
   openSheet("shExp"); };
 $("xStop").onclick = () => stopReq = true;
 $("xGo").onclick = async () => {
-  if (renderJob) { $("xStatus").textContent = "Finishing clip rendering first…"; } await stopPreviewRender();
-  for (const id in PREVC) delete PREVC[id]; renderState();   // give export all the memory: the ⚡ preview frames are never used by export (tap ⚡ again to keep editing smoothly)
   if (!MEDIA[P.bg.media] && !(await ask("This video has no background, so it will be black behind everything. Export anyway?", "Export"))) return;
   if (MEDIA[P.bg.media] && !showBg) { bgEl.src = MEDIA[P.bg.media].url; await ensureLoaded(bgEl); }
   const [W, H] = $("xRes").value.split("x").map(Number), fps = +$("xFps").value, dur = DUR;
