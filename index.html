@@ -3580,6 +3580,7 @@ $("bExp").onclick = () => { pause(); const pl = encoderPlan();
 $("xStop").onclick = () => stopReq = true;
 $("xGo").onclick = async () => {
   if (renderJob) { $("xStatus").textContent = "Finishing clip rendering first…"; } await stopPreviewRender();
+  for (const id in PREVC) delete PREVC[id]; renderState();   // give export all the memory: the ⚡ preview frames are never used by export (tap ⚡ again to keep editing smoothly)
   if (!MEDIA[P.bg.media] && !(await ask("This video has no background, so it will be black behind everything. Export anyway?", "Export"))) return;
   if (MEDIA[P.bg.media] && !showBg) { bgEl.src = MEDIA[P.bg.media].url; await ensureLoaded(bgEl); }
   const [W, H] = $("xRes").value.split("x").map(Number), fps = +$("xFps").value, dur = DUR;
